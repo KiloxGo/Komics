@@ -1,20 +1,19 @@
 package com.kiloxgo.komics
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,275 +22,475 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
-private val panelShape = RoundedCornerShape(19.dp)
+private val iconShape = RoundedCornerShape(8.dp)
 
 @Composable
-internal fun EnterPage(content: @Composable () -> Unit) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { visible = true }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(200)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 55 },
-        label = "页面进入",
-    ) { content() }
+private fun MenuGroup(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(panelShape).background(Surface), content = content)
 }
 
 @Composable
-internal fun DetailPage(
-    book: Book,
-    favorite: Boolean,
-    page: Int,
-    started: Boolean,
+private fun MenuRow(glyph: Glyph, color: Color, title: String, detail: String? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().pressable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+        Box(Modifier.size(30.dp).background(color, iconShape), contentAlignment = Alignment.Center) {
+            Symbol(glyph, Color.White, size = 18.dp)
+        }
+        Label(title, 16, modifier = Modifier.weight(1f))
+        detail?.let { Label(it, 14, TextMuted) }
+        Symbol(Glyph.Chevron, TextMuted, size = 16.dp)
+    }
+}
+
+@Composable
+internal fun MePage(
+    store: KomicsStore,
     padding: PaddingValues,
-    read: () -> Unit,
-    toggleFavorite: () -> Unit,
+    openSources: () -> Unit,
+    openHistory: () -> Unit,
+    openStorage: () -> Unit,
+    openAbout: () -> Unit,
 ) {
-    EnterPage {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            item {
-                val shape = RoundedCornerShape(25.dp)
-                Box(Modifier.fillMaxWidth().height(338.dp).clip(shape).background(Surface)) {
-                    Image(painterResource(book.cover), null, Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop)
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                        0.42f to Color.Transparent, 1f to Backdrop,
-                    )))
-                    Column(Modifier.align(Alignment.BottomStart).padding(19.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Tag(book.genre, Accent)
-                        Label(book.title, 33, weight = FontWeight.Bold)
-                        Label(book.author, 14, TextMuted)
-                    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding),
+        verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        PageTitle("我的")
+        MenuGroup {
+            MenuRow(Glyph.Source, Color(0xFF3B82F6), "数据源", "${store.enabledSources.size} 个已启用", openSources)
+        }
+        MenuGroup {
+            MenuRow(Glyph.Clock, Color(0xFF34C759), "浏览记录", store.history.size.takeIf { it > 0 }?.toString(), openHistory)
+            MenuRow(Glyph.Storage, Color(0xFF7C6CF2), "存储空间", null, openStorage)
+        }
+        MenuGroup {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                Box(Modifier.size(30.dp).background(Color(0xFFFF9F0A), iconShape), contentAlignment = Alignment.Center) {
+                    Symbol(Glyph.Sparkle, Color.White, size = 18.dp)
                 }
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    PrimaryButton(if (started) "从第 ${page + 1} 页继续" else "开始试读",
-                        Glyph.Play, Modifier.weight(1f), read)
-                    ActionIcon(if (favorite) Glyph.Check else Glyph.Bookmark,
-                        if (favorite) "取消收藏" else "收藏", tint = Accent, onClick = toggleFavorite)
+                Column(Modifier.weight(1f)) {
+                    Label("柔光玻璃", 16)
+                    Label("导航和按钮使用 MiGlassKit 柔光材质", 12, TextMuted)
                 }
+                Toggle("柔光玻璃", store.glass, store::updateGlass)
             }
-            item {
-                Column(Modifier.fillMaxWidth().background(Surface, panelShape).padding(17.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Label("简介", 18, weight = FontWeight.SemiBold)
-                    Label(book.description, 15, TextMuted)
-                }
-            }
+            MenuRow(Glyph.Info, Color(0xFF8E8E93), "关于", null, openAbout)
+        }
+        RepositoryCard()
+    }
+}
+
+/** GitHub 标志（24×24 坐标的矢量路径）。 */
+private val gitHubMarkPath by lazy {
+    androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+        "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04" +
+            "-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 " +
+            "1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 " +
+            "0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 " +
+            "2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 " +
+            "5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 " +
+            "24 12.297c0-6.627-5.373-12-12-12"
+    ).toPath()
+}
+
+@Composable
+private fun GitHubMark(tint: Color, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val scale = size.minDimension / 24f
+        scale(scale, scale, androidx.compose.ui.geometry.Offset.Zero) {
+            drawPath(gitHubMarkPath, tint)
         }
     }
 }
 
-@Composable
-internal fun ReaderPage(
-    book: Book,
-    currentPage: Int,
-    padding: PaddingValues,
-    glass: Boolean,
-    updatePage: (Int) -> Unit,
-) {
-    val bottom = padding.calculateBottomPadding() - 22.dp
-    val alignment = listOf(Alignment.TopCenter, Alignment.Center, Alignment.BottomCenter)[currentPage]
-    Box {
-        Box(Modifier.fillMaxSize().background(Color(0xFF090E11))) {
-            Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = bottom + 79.dp)
-                .padding(horizontal = 16.dp).clip(panelShape)
-                .pointerInput(currentPage) {
-                    var distance = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { distance = 0f },
-                        onDragEnd = {
-                            if (distance > 42.dp.toPx() && currentPage > 0) updatePage(currentPage - 1)
-                            if (distance < -42.dp.toPx() && currentPage < 2) updatePage(currentPage + 1)
-                        },
-                    ) { _, delta -> distance += delta }
-                }) {
-                Image(painterResource(book.cover), "试读插图", Modifier.fillMaxSize(),
-                    alignment = alignment, contentScale = ContentScale.Crop)
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    0.67f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.84f),
-                )))
-                val captions = remember(book) { book.description.split('。').filter(String::isNotBlank) }
-                val caption = captions.getOrNull(currentPage)?.plus("。")
-                if (caption != null) {
-                    Label(caption, 16, modifier = Modifier.align(Alignment.BottomStart).padding(18.dp))
-                }
-            }
-            GlassPanel(glass, "reader", 24.dp, Modifier.align(Alignment.BottomCenter)
-                .padding(start = 17.dp, end = 17.dp, bottom = bottom + 9.dp)
-                .fillMaxWidth().height(58.dp)) {
-                Row(Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween) {
-                    PageButton(Glyph.Previous, "上一页", currentPage > 0) { updatePage(currentPage - 1) }
-                    Label("${currentPage + 1} / 3", 14, Accent, FontWeight.SemiBold)
-                    PageButton(Glyph.Next, "下一页", currentPage < 2) { updatePage(currentPage + 1) }
-                }
-            }
-        }
-    }
-}
+private const val repositoryUrl = "https://github.com/KiloxGo/Komics"
 
+/** 「我的」最下面的项目仓库卡片，点按用浏览器打开 GitHub。 */
 @Composable
-private fun PageButton(glyph: Glyph, description: String, enabled: Boolean, click: () -> Unit) {
-    Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.055f))
-        .clickable(enabled = enabled, role = Role.Button, onClick = click)
-        .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-        Symbol(glyph, if (enabled) TextMain else TextMuted.copy(alpha = 0.29f), size = 20.dp)
-    }
-}
-
-@Composable
-internal fun AccountPage(
-    padding: PaddingValues,
-    glass: Boolean,
-    nativeGlassStatus: String,
-    onSources: () -> Unit,
-    onAbout: () -> Unit,
-    onGlass: (Boolean) -> Unit,
-) {
-    EnterPage {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { MenuRow(Glyph.Source, "漫画来源", "管理预设和自定义网页", onSources) }
-            item {
-                Row(Modifier.fillMaxWidth().background(Surface, panelShape).padding(13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Symbol(Glyph.Layers, Accent)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Label("柔光玻璃", 16, weight = FontWeight.SemiBold)
-                        Label(nativeGlassStatus, 12, TextMuted)
-                    }
-                    SettingSwitch("柔光玻璃", glass, onGlass)
-                }
-            }
-            item { MenuRow(Glyph.Menu, "关于 Komics", "版本与试读说明", onAbout) }
-        }
-    }
-}
-
-@Composable
-private fun MenuRow(glyph: Glyph, title: String, description: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(panelShape).background(Surface)
-        .clickable(role = Role.Button, onClick = onClick).padding(13.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-        Symbol(glyph, Accent)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Label(title, 16, weight = FontWeight.SemiBold)
-            Label(description, 12, TextMuted)
-        }
-        Symbol(Glyph.Chevron, TextMuted, size = 18.dp)
-    }
-}
-
-@Composable
-internal fun SourcesPage(store: KomicsStore, padding: PaddingValues, onlineSearch: () -> Unit) {
+private fun RepositoryCard() {
     val context = LocalContext.current
-    var enabled by remember { mutableStateOf(store.enabledSources()) }
-    var custom by remember { mutableStateOf(store.customSources()) }
-    var addOpen by rememberSaveable { mutableStateOf(false) }
-    var removingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-
-    fun openSource(source: ComicSource) {
-        val uri = websiteUri(source.url) ?: return
-        status = try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-            null
-        } catch (_: ActivityNotFoundException) {
-            "找不到能打开此网址的浏览器。"
+    MenuGroup {
+        Row(Modifier.fillMaxWidth().pressable(description = "在 GitHub 上打开 Komics") {
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(repositoryUrl))) }
+        }.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            Box(Modifier.size(42.dp).background(Color(0xFF24292F), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                GitHubMark(Color.White, Modifier.size(24.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Label("KiloxGo/Komics", 16, TextMain, FontWeight.SemiBold, lines = 1)
+                Label("在 GitHub 上查看源码、反馈问题", 12, TextMuted, lines = 1)
+            }
+            Symbol(Glyph.Chevron, TextMuted, size = 16.dp)
         }
     }
+}
 
-    fun setEnabled(id: String, active: Boolean) {
-        enabled = if (active) enabled + id else enabled - id
-        store.saveEnabledSources(enabled)
+@Composable
+internal fun SourcesPage(store: KomicsStore, padding: PaddingValues, open: (String) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { PageTitle("数据源", "启用后出现在推荐、分类和搜索里。点按来源可登录和调整设置。") }
+        item { Label("内置数据源", 13, TextMuted, modifier = Modifier.padding(horizontal = pageGutter + 4.dp)) }
+        // ExHentai 不单独列出，在 E-Hentai 的设置里开关。
+        items(presetSources.filter { it.id != "exhentai" }, key = { it.id }) { preset ->
+            val account = Sources.get(preset.id)?.account
+            val summary = account?.summary()
+            Row(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(cardShape).background(Surface)
+                .pressable(description = preset.name) { open(preset.id) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SourceAvatar(preset.id, preset.name, 40.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Label(preset.name, 16, weight = FontWeight.SemiBold, lines = 1)
+                        if (preset.adult) AdultBadge()
+                    }
+                    Label(when {
+                        account == null -> "无需登录"
+                        summary != null -> summary
+                        else -> "未登录"
+                    }, 13, if (summary != null) Accent else TextMuted, lines = 1)
+                }
+                Toggle("启用${preset.name}", preset.id in store.enabledSources) { active ->
+                    store.setSourceEnabled(preset.id, active)
+                }
+                Symbol(Glyph.Chevron, TextMuted, Modifier.size(14.dp))
+            }
+        }
     }
+}
 
-    EnterPage {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            item {
-                Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Label("预设来源", 22, weight = FontWeight.Bold)
-                    Label("漫画柜支持应用内搜索和阅读。", 13, TextMuted)
-                    status?.let { Label(it, 13, Accent) }
+@Composable
+private fun AdultBadge() {
+    Label("18+", 11, Accent, FontWeight.Bold, modifier = Modifier.background(Accent.copy(alpha = 0.14f), pillShape)
+        .padding(horizontal = 6.dp, vertical = 1.dp))
+}
+
+private val sourceColors = mapOf(
+    "manhuagui" to Color(0xFF3E8EF7), "pica" to Color(0xFFF06C9B), "jmcomic" to Color(0xFFF2A33A),
+    "nhentai" to Color(0xFFEC2854), "ehentai" to Color(0xFF8E2A2A), "exhentai" to Color(0xFF34353B),
+)
+
+/** 来源图标：品牌色圆角方块加名称首字。 */
+@Composable
+internal fun SourceAvatar(id: String, name: String, size: Dp) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).background(sourceColors[id] ?: Raised),
+        contentAlignment = Alignment.Center) {
+        Label(name.take(1).uppercase(), (size.value * 0.42f).toInt(), Color.White, FontWeight.Bold)
+    }
+}
+
+/** 单个来源的设置：账户、启用、画质或分流、屏蔽关键词。 */
+@Composable
+internal fun SourceSettingsPage(id: String, store: KomicsStore, padding: PaddingValues) {
+    val preset = presetSources.firstOrNull { it.id == id } ?: return
+    val source = Sources.get(id)
+    val account = source?.account
+    var signingIn by remember { mutableStateOf(false) }
+    var revision by remember { mutableIntStateOf(0) }
+    val summary = remember(revision) { account?.summary() }
+    var profile by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var profileError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(summary, revision) {
+        profile = emptyList()
+        profileError = null
+        if (summary == null || account == null) return@LaunchedEffect
+        try {
+            profile = account.profile()
+        } catch (error: IOException) {
+            profileError = error.message ?: "个人信息加载失败"
+        }
+    }
+    fun changed() {
+        Sources.native.filter { it.account?.id == account?.id }.forEach { Feeds.invalidate(it.id) }
+        revision++
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SourceAvatar(id, preset.name, 76.dp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Label(preset.name, 24, weight = FontWeight.Bold)
+                    if (preset.adult) AdultBadge()
                 }
-            }
-            items(presetSources.size, key = { presetSources[it].id }) { index ->
-                val source = presetSources[index]
-                SourceRow(source, source.id in enabled,
-                    { setEnabled(source.id, it) },
-                    if (source.id == Manhuagui.id) onlineSearch else { { openSource(source) } })
-            }
-            item {
-                Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label("自定义来源", 20, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    ActionIcon(Glyph.Add, "添加来源", tint = Accent) { addOpen = true }
-                }
-            }
-            if (custom.isEmpty()) {
-                item { Label("添加你常用的漫画网站。", 13, TextMuted) }
-            }
-            items(custom.size, key = { custom[it].id }) { index ->
-                val source = custom[index]
-                SourceRow(source, source.id in enabled,
-                    { setEnabled(source.id, it) }, { openSource(source) }, { removingId = source.id })
+                Label(when {
+                    account == null -> "无需登录"
+                    summary != null -> summary
+                    else -> "未登录"
+                }, 14, if (summary != null) Accent else TextMuted)
             }
         }
-        if (addOpen) {
-            AddSourceDialog(close = { addOpen = false }) { name, url ->
-                val newSource = ComicSource(UUID.randomUUID().toString(), name, url)
-                custom = custom + newSource
-                store.saveCustomSources(custom)
-                setEnabled(newSource.id, true)
-                addOpen = false
+        item {
+            MenuGroup {
+                ToggleRow("启用", "关闭后不出现在推荐、分类和搜索里", id in store.enabledSources) {
+                    store.setSourceEnabled(id, it)
+                }
+                if (id == "ehentai") ToggleRow("使用 ExHentai", if (summary != null) "里站内容更全，需要账户有访问权限"
+                    else "登录 E-Hentai 账户后可用", "exhentai" in store.enabledSources, enabled = summary != null) {
+                    store.setSourceEnabled("exhentai", it)
+                }
             }
         }
-        custom.find { it.id == removingId }?.let { source ->
-            Dialog(onDismissRequest = { removingId = null }) {
-                Column(Modifier.fillMaxWidth().background(Raised, panelShape).padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                    Label("移除「${source.name}」？", 18, weight = FontWeight.SemiBold)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        TextAction("取消", { removingId = null })
-                        PrimaryButton("移除", Glyph.Check) {
-                            custom = custom.filter { it.id != source.id }
-                            store.saveCustomSources(custom)
-                            setEnabled(source.id, false)
-                            removingId = null
+        when (id) {
+            "pica" -> item {
+                ChoiceGroup("图片画质", "画质越高越清晰，加载也越慢。",
+                    listOf("original" to "原图", "high" to "高", "medium" to "中", "low" to "低"),
+                    store.option("pica", "quality") ?: "original", revision) {
+                    store.setOption("pica", "quality", it)
+                    Images.clear()
+                    revision++
+                }
+            }
+            "jmcomic" -> item { JmHostGroup(store) }
+        }
+        item { BlockingGroup(id, store) }
+        if (account != null) {
+            profileError?.let { message -> item {
+                SectionLabel("个人信息")
+                MenuGroup {
+                    Row(Modifier.fillMaxWidth().pressable(description = "重新加载个人信息") { revision++ }
+                        .padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Label(message, 14, TextMuted, lines = 2, modifier = Modifier.weight(1f))
+                        Label("重试", 14, Accent)
+                    }
+                }
+            } }
+            if (profile.isNotEmpty()) item {
+                SectionLabel("个人信息")
+                MenuGroup {
+                    profile.forEach { (label, value) ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Label(label, 15, modifier = Modifier.width(76.dp))
+                            Label(value, 14, TextMuted, lines = 2, align = androidx.compose.ui.text.style.TextAlign.End,
+                                modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = pageGutter), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (summary == null) PrimaryButton("登录", Glyph.Person, Modifier.fillMaxWidth()) { signingIn = true }
+                    else Box(Modifier.fillMaxWidth().height(50.dp).clip(cardShape).background(Surface)
+                        .pressable(description = "退出登录") {
+                            account.signOut()
+                            store.saveAccount(account.id, emptyMap())
+                            if (id == "ehentai") store.setSourceEnabled("exhentai", false)
+                            changed()
+                        }, contentAlignment = Alignment.Center) {
+                        Label("退出登录", 16, Color(0xFFFF5B5B), FontWeight.SemiBold)
+                    }
+                    Label(account.hint, 12, TextMuted, modifier = Modifier.padding(horizontal = 4.dp))
+                }
+            }
+        }
+        item { Box(Modifier.height(20.dp)) }
+    }
+    if (signingIn && account != null) AccountDialog(preset.name, account, store) {
+        signingIn = false
+        changed()
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Label(text, 13, TextMuted, modifier = Modifier.padding(start = pageGutter + 4.dp, bottom = 6.dp))
+}
+
+@Composable
+private fun ToggleRow(title: String, detail: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).graphicsLayer { alpha = if (enabled) 1f else 0.45f },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Label(title, 16)
+            Label(detail, 12, TextMuted)
+        }
+        Toggle(title, checked) { if (enabled) change(it) }
+    }
+}
+
+@Composable
+private fun ChoiceGroup(title: String, note: String, choices: List<Pair<String, String>>, selected: String,
+                       revision: Int, choose: (String) -> Unit) {
+    Column {
+        SectionLabel(title)
+        MenuGroup {
+            choices.forEach { (value, label) ->
+                Row(Modifier.fillMaxWidth().pressable(description = label) { choose(value) }
+                    .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Label(label, 16, modifier = Modifier.weight(1f))
+                    if (value == selected) Symbol(Glyph.Check, Accent, Modifier.size(18.dp))
+                }
+            }
+        }
+        Label(note, 12, TextMuted, modifier = Modifier.padding(start = pageGutter + 4.dp, top = 6.dp, end = pageGutter))
+    }
+}
+
+/** 禁漫图片分流：自动或指定一个，可以测速后自动选最快的。 */
+@Composable
+private fun JmHostGroup(store: KomicsStore) {
+    val scope = rememberCoroutineScope()
+    var selected by remember { mutableStateOf(store.option("jmcomic", "host")) }
+    val timings = remember { mutableStateMapOf<String, Long?>() }
+    var testing by remember { mutableStateOf(false) }
+    fun choose(host: String?) {
+        selected = host
+        store.setOption("jmcomic", "host", host)
+        Images.clear()
+        Feeds.invalidate("jmcomic")
+    }
+    Column {
+        SectionLabel("图片分流")
+        MenuGroup {
+            HostRow("自动", "使用服务器推荐的分流", selected == null, null) { choose(null) }
+            JmComic.imageHostChoices.forEachIndexed { index, host ->
+                val timing = timings[host]
+                val tested = host in timings
+                HostRow("分流 ${index + 1}", host, selected == host,
+                    when {
+                        !tested -> null
+                        timing == null -> "超时"
+                        else -> "$timing ms"
+                    }) { choose(host) }
+            }
+            Row(Modifier.fillMaxWidth().pressable(description = "测速并自动选择") {
+                if (testing) return@pressable
+                testing = true
+                timings.clear()
+                scope.launch {
+                    val results = JmComic.imageHostChoices.map { host -> async { host to JmComic.measure(host) } }.awaitAll()
+                    results.forEach { (host, time) -> timings[host] = time }
+                    results.filter { it.second != null }.minByOrNull { it.second!! }?.let { choose(it.first) }
+                    testing = false
+                }
+            }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Symbol(Glyph.Refresh, Accent, Modifier.size(18.dp))
+                Label(if (testing) "正在测速…" else "测速并自动选择", 16, Accent)
+            }
+        }
+        Label("图片加载慢或失败时，换一个分流试试。", 12, TextMuted,
+            modifier = Modifier.padding(start = pageGutter + 4.dp, top = 6.dp))
+    }
+}
+
+@Composable
+private fun HostRow(title: String, detail: String, selected: Boolean, timing: String?, choose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().pressable(description = title, onClick = choose).padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            Label(title, 16)
+            Label(detail, 12, TextMuted, lines = 1)
+        }
+        if (timing != null) Label(timing, 13, if (timing == "超时") Color(0xFFFF5B5B) else TextMuted)
+        Box(Modifier.size(18.dp)) { if (selected) Symbol(Glyph.Check, Accent, Modifier.fillMaxSize()) }
+    }
+}
+
+/** 屏蔽设置：标题或作者含有关键词的漫画不显示。 */
+@Composable
+private fun BlockingGroup(id: String, store: KomicsStore) {
+    var input by remember { mutableStateOf("") }
+    val words = store.blocked[id].orEmpty()
+    fun add() {
+        val word = input.trim()
+        if (word.isNotEmpty() && word !in words) store.setBlocked(id, words + word)
+        input = ""
+    }
+    Column {
+        SectionLabel("屏蔽设置")
+        Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(cardShape).background(Surface).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextInput(input, { input = it.take(40) }, "添加关键词，例如作者名或标签", Glyph.Add, ::add, modifier = Modifier.fillMaxWidth())
+            if (words.isEmpty()) Label("还没有屏蔽关键词", 13, TextMuted)
+            else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                words.forEach { word ->
+                    Row(Modifier.clip(pillShape).background(Raised).pressable(description = "移除 $word") {
+                        store.setBlocked(id, words - word)
+                    }.padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Label(word, 14)
+                        Symbol(Glyph.Close, TextMuted, Modifier.size(12.dp))
+                    }
+                }
+            }
+        }
+        Label("标题或作者含有这些关键词的漫画不会出现在推荐、分类和搜索结果里。", 12, TextMuted,
+            modifier = Modifier.padding(start = pageGutter + 4.dp, top = 6.dp, end = pageGutter))
+    }
+}
+
+@Composable
+private fun AccountDialog(sourceName: String, account: SourceAccount, store: KomicsStore, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val values = remember(account.id) { mutableStateMapOf<String, String>() }
+    var summary by remember(account.id) { mutableStateOf(account.summary()) }
+    var message by remember(account.id) { mutableStateOf("") }
+    var busy by remember(account.id) { mutableStateOf(false) }
+    fun changed() = Sources.native.filter { it.account?.id == account.id }.forEach { Feeds.invalidate(it.id) }
+    Dialog(onDismissRequest = { if (!busy) close() }) {
+        Column(Modifier.fillMaxWidth().clip(panelShape).background(Raised).padding(20.dp)
+            .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Label("$sourceName 账户", 20, weight = FontWeight.Bold)
+            Label(account.hint, 13, TextMuted)
+            Label(summary ?: "未登录", 14, if (summary != null) Accent else TextMuted, FontWeight.SemiBold)
+            account.fields.forEach { field ->
+                TextInput(values[field.key].orEmpty(), { values[field.key] = it.take(300) }, field.label,
+                    secret = field.secret, modifier = Modifier.fillMaxWidth())
+            }
+            if (message.isNotEmpty()) Label(message, 13, Accent)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (summary != null) TextAction("退出登录", {
+                    account.signOut()
+                    store.saveAccount(account.id, emptyMap())
+                    changed()
+                    summary = null
+                    message = "已退出"
+                }, color = TextMuted)
+                TextAction("关闭", { if (!busy) close() }, color = TextMuted)
+                PrimaryButton(if (busy) "正在登录…" else "保存", null) {
+                    if (busy) return@PrimaryButton
+                    busy = true
+                    message = ""
+                    scope.launch {
+                        try {
+                            store.saveAccount(account.id, account.signIn(values.toMap()))
+                            changed()
+                            values.clear()
+                            summary = account.summary()
+                            message = "已保存"
+                        } catch (error: IOException) {
+                            message = error.message ?: "登录失败"
+                        } finally {
+                            busy = false
                         }
                     }
                 }
@@ -301,82 +500,47 @@ internal fun SourcesPage(store: KomicsStore, padding: PaddingValues, onlineSearc
 }
 
 @Composable
-private fun SourceRow(
-    source: ComicSource,
-    enabled: Boolean,
-    toggle: (Boolean) -> Unit,
-    open: () -> Unit,
-    remove: (() -> Unit)? = null,
-) {
-    Row(Modifier.fillMaxWidth().background(Surface, panelShape).padding(horizontal = 11.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Label(source.name, 15, weight = FontWeight.SemiBold, lines = 1)
-            Label(when {
-                source.id == Manhuagui.id -> "应用内搜索和阅读"
-                source.adult -> "网页 · 18+"
-                else -> "网页"
-            }, 12, TextMuted)
-        }
-        if (enabled) ActionIcon(if (source.id == Manhuagui.id) Glyph.Search else Glyph.Globe,
-            "打开${source.name}", tint = Accent, onClick = open)
-        remove?.let { ActionIcon(Glyph.Close, "移除${source.name}", onClick = it) }
-        SettingSwitch("启用${source.name}", enabled, toggle)
-    }
-}
-
-@Composable
-private fun SettingSwitch(label: String, active: Boolean, setActive: (Boolean) -> Unit) {
-    Box(Modifier.size(48.dp, 44.dp).clip(CircleShape)
-        .toggleable(value = active, role = Role.Switch, onValueChange = setActive)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(39.dp, 23.dp).background(if (active) Accent else Raised, CircleShape)
-            .border(1.dp, Hairline, CircleShape).padding(horizontal = 3.dp),
-            contentAlignment = if (active) Alignment.CenterEnd else Alignment.CenterStart) {
-            Box(Modifier.size(16.dp).background(if (active) Backdrop else TextMuted, CircleShape))
-        }
-    }
-}
-
-@Composable
-private fun AddSourceDialog(close: () -> Unit, save: (String, String) -> Unit) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var url by rememberSaveable { mutableStateOf("") }
-    var message by rememberSaveable { mutableStateOf("") }
-    Dialog(onDismissRequest = close) {
-        Column(Modifier.fillMaxWidth().background(Raised, panelShape).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            Label("添加来源", 20, weight = FontWeight.SemiBold)
-            TextInput(name, { name = it.take(60) }, "来源名称")
-            TextInput(url, { url = it }, "网站地址", Glyph.Globe)
-            if (message.isNotEmpty()) Label(message, 13, Accent)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically) {
-                TextAction("取消", close)
-                PrimaryButton("保存", Glyph.Check) {
-                    val uri = websiteUri(url)
-                    if (name.isBlank() || uri == null) message = "请输入名称和有效的网址。"
-                    else save(name.trim(), uri.toString())
+internal fun StoragePage(padding: PaddingValues) {
+    var size by remember { mutableLongStateOf(-1L) }
+    var refresh by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(refresh) { size = withContext(Dispatchers.IO) { runCatching { Http.cache?.size() ?: 0L }.getOrDefault(0L) } }
+    Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        PageTitle("存储空间")
+        Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(panelShape).background(Surface).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Label("图片与页面缓存", 15, TextMuted)
+            Label(if (size < 0) "正在计算…" else formatBytes(size), 30, weight = FontWeight.Bold)
+            Label("看过的封面和漫画页会缓存在本机，再次打开更快。上限 512 MB。", 13, TextMuted)
+            Box(Modifier.height(6.dp))
+            PrimaryButton("清除缓存", null, Modifier.fillMaxWidth(), filled = false) {
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { Http.cache?.evictAll() } }
+                    Images.clear()
+                    refresh++
                 }
             }
         }
     }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.2f GB".format(bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    bytes >= 1L shl 10 -> "%.0f KB".format(bytes / (1L shl 10).toDouble())
+    else -> "$bytes B"
 }
 
 @Composable
 internal fun AboutPage(padding: PaddingValues) {
-    EnterPage {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                Column(Modifier.fillMaxWidth().background(Surface, panelShape).padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Wordmark()
-                    Label("0.2.0 · Android", 13, Accent)
-                    Label("漫画柜可在应用内搜索、选章节和阅读。试读书目随应用提供。", 14, TextMuted)
-                    Label("柔光玻璃由 MiGlassKit 提供。", 14, TextMuted)
-                }
-            }
+    Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        PageTitle("关于 Komics")
+        Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(panelShape).background(Surface).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Label("Komics", 24, weight = FontWeight.Bold)
+            Label("0.4.0 · Android", 13, Accent)
+            Label("原生漫画阅读器。内置漫画柜、哔咔漫画、禁漫天堂、nhentai、E-Hentai 和 ExHentai。", 14, TextMuted)
+            Label("柔光玻璃由 MiGlassKit 提供，MIT 许可证。", 14, TextMuted)
         }
     }
 }

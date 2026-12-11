@@ -6,6 +6,8 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.Komics"
         android:supportsRtl="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

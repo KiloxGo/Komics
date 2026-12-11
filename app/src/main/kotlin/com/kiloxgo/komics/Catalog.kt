@@ -2,33 +2,11 @@ package com.kiloxgo.komics
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
-
-data class Book(
-    val id: String,
-    val title: String,
-    val author: String,
-    val genre: String,
-    val chapter: String,
-    val description: String,
-    val cover: Int,
-)
-
-val catalog = listOf(
-    Book("fog", "雾港来信", "林舟", "悬疑", "第 12 话",
-        "一封没有寄件人的信，把多年未归的旅人引回了雾中的旧港。每到退潮，消失的渡轮便会重新亮灯。",
-        R.drawable.cover_fog),
-    Book("orbit", "轨道终点", "白曜", "科幻", "第 08 话",
-        "末班列车驶离月面车站，驾驶员在乘客名单里发现了一个三十年前消失的名字。",
-        R.drawable.cover_orbit),
-    Book("forest", "纸上森林", "木下灯", "奇幻", "第 05 话",
-        "地图上的树一夜之间长出了新枝。年轻的测绘师沿着一条画不完的小路，走进了森林深处。",
-        R.drawable.cover_forest),
-    Book("platform", "第九站台", "陆岸", "日常", "第 03 话",
-        "一场大雨让两位陌生人错过末班车。漫长的清晨，他们在小站一起等雨停。",
-        R.drawable.cover_platform),
-)
 
 data class ComicSource(
     val id: String,
@@ -43,6 +21,7 @@ val presetSources = listOf(
     ComicSource("jmcomic", "禁漫天堂", "https://18comic.vip/", adult = true),
     ComicSource("nhentai", "nhentai", "https://nhentai.net/", adult = true),
     ComicSource("ehentai", "E-Hentai", "https://e-hentai.org/", adult = true),
+    ComicSource("exhentai", "ExHentai", "https://exhentai.org/", adult = true),
 )
 
 fun websiteUri(raw: String): Uri? {
@@ -55,41 +34,186 @@ fun websiteUri(raw: String): Uri? {
     }
 }
 
-class KomicsStore(context: Context) {
+/** 一本书读到哪里。page 从 0 开始。 */
+internal data class ReadingProgress(
+    val book: OnlineBook,
+    val chapterId: String,
+    val chapterTitle: String,
+    val page: Int,
+    val pageCount: Int,
+    val readAt: Long,
+)
+
+/** 收藏、阅读进度、浏览记录和设置。列表都放在 Compose 状态里，界面会随修改自动刷新。 */
+internal class KomicsStore(context: Context) {
     private val prefs = context.getSharedPreferences("komics", Context.MODE_PRIVATE)
 
-    fun favorites(): Set<String> = prefs.getStringSet("favorites", emptySet()).orEmpty().toSet()
-    fun saveFavorites(ids: Set<String>) = prefs.edit().putStringSet("favorites", ids).apply()
-    fun history(): List<String> =
-        prefs.getString("history", "").orEmpty().split(',').filter(String::isNotEmpty)
+    var favorites by mutableStateOf(readBooks("online-favorites"))
+        private set
+    var progress by mutableStateOf(readProgress())
+        private set
+    var history by mutableStateOf(readBooks("online-history"))
+        private set
+    var enabledSources by mutableStateOf(
+        prefs.getStringSet("sources-enabled", setOf("manhuagui")).orEmpty().toSet())
+        private set
+    var glass by mutableStateOf(prefs.getBoolean("glass", true))
+        private set
 
-    fun page(book: Book): Int = prefs.getInt("page-${book.id}", 0).coerceIn(0, 2)
+    var readerWidth by mutableStateOf(prefs.getInt("reader-width", 0).coerceIn(0, 2))
+        private set
 
-    fun savePage(book: Book, page: Int): List<String> {
-        val history = (listOf(book.id) + history().filter { it != book.id }).take(20)
-        prefs.edit().putInt("page-${book.id}", page)
-            .putString("history", history.joinToString(",")).apply()
-        return history
+    fun updateReaderWidth(value: Int) {
+        readerWidth = value
+        prefs.edit().putInt("reader-width", value).apply()
     }
 
-    fun glass(): Boolean = prefs.getBoolean("glass", true)
-    fun setGlass(value: Boolean) = prefs.edit().putBoolean("glass", value).apply()
-    fun enabledSources(): Set<String> = prefs.getStringSet("sources-enabled", setOf("manhuagui")).orEmpty().toSet()
-    fun saveEnabledSources(ids: Set<String>) = prefs.edit().putStringSet("sources-enabled", ids).apply()
+    /** 阅读模式：true 为左右翻页，false 为垂直滚动。 */
+    var readerPaged by mutableStateOf(prefs.getBoolean("reader-paged", false))
+        private set
+    /** 阅读方向：true 为从右到左（日漫习惯）。 */
+    var readerRtl by mutableStateOf(prefs.getBoolean("reader-rtl", false))
+        private set
+    /** 点按翻页：true 为点右侧翻下一页。 */
+    var tapNextOnRight by mutableStateOf(prefs.getBoolean("reader-tap-right", true))
+        private set
 
-    fun customSources(): List<ComicSource> = runCatching {
-        val records = JSONArray(prefs.getString("sources-custom", "[]"))
-        List(records.length()) { index ->
-            val item = records.getJSONObject(index)
-            ComicSource(item.getString("id"), item.getString("name"), item.getString("url"))
+    fun updateReader(paged: Boolean = readerPaged, rtl: Boolean = readerRtl, nextOnRight: Boolean = tapNextOnRight) {
+        readerPaged = paged
+        readerRtl = rtl
+        tapNextOnRight = nextOnRight
+        prefs.edit().putBoolean("reader-paged", paged).putBoolean("reader-rtl", rtl)
+            .putBoolean("reader-tap-right", nextOnRight).apply()
+    }
+
+    fun isFavorite(book: OnlineBook) = favorites.any { it.key == book.key }
+
+    fun setFavorite(book: OnlineBook, favorite: Boolean) {
+        if (isFavorite(book) != favorite) toggleFavorite(book)
+    }
+
+    fun toggleFavorite(book: OnlineBook) {
+        favorites = if (isFavorite(book)) favorites.filter { it.key != book.key } else listOf(book) + favorites
+        writeBooks("online-favorites", favorites)
+    }
+
+    fun progressOf(book: OnlineBook): ReadingProgress? = progress.find { it.book.key == book.key }
+
+    fun saveProgress(entry: ReadingProgress) {
+        progress = (listOf(entry) + progress.filter { it.book.key != entry.book.key }).take(60)
+        persistProgress()
+    }
+
+    fun removeProgress(book: OnlineBook) {
+        progress = progress.filter { it.book.key != book.key }
+        persistProgress()
+    }
+
+    private fun persistProgress() {
+        val records = JSONArray()
+        progress.forEach { item ->
+            records.put(JSONObject().put("book", bookJson(item.book)).put("chapterId", item.chapterId)
+                .put("chapterTitle", item.chapterTitle).put("page", item.page).put("pageCount", item.pageCount)
+                .put("readAt", item.readAt))
         }
+        prefs.edit().putString("online-progress", records.toString()).apply()
+    }
+
+    fun addHistory(book: OnlineBook) {
+        history = (listOf(book) + history.filter { it.key != book.key }).take(300)
+        writeBooks("online-history", history)
+    }
+
+    fun clearHistory() {
+        history = emptyList()
+        prefs.edit().remove("online-history").apply()
+    }
+
+    fun updateGlass(value: Boolean) {
+        glass = value
+        prefs.edit().putBoolean("glass", value).apply()
+    }
+
+    fun setSourceEnabled(id: String, active: Boolean) {
+        enabledSources = if (active) enabledSources + id else enabledSources - id
+        prefs.edit().putStringSet("sources-enabled", enabledSources).apply()
+    }
+
+    /** 来源的单项设置，例如哔咔画质、禁漫分流。 */
+    fun option(sourceId: String, key: String): String? = prefs.getString("option-$sourceId-$key", null)
+
+    fun setOption(sourceId: String, key: String, value: String?) {
+        prefs.edit().apply { if (value == null) remove("option-$sourceId-$key") else putString("option-$sourceId-$key", value) }.apply()
+        applyOptions()
+    }
+
+    var blocked by mutableStateOf(readBlocked())
+        private set
+
+    private fun readBlocked(): Map<String, List<String>> = runCatching {
+        val record = JSONObject(prefs.getString("blocked", "{}").orEmpty())
+        record.keys().asSequence().associateWith { key ->
+            val array = record.getJSONArray(key)
+            List(array.length()) { array.getString(it) }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun setBlocked(sourceId: String, words: List<String>) {
+        blocked = (blocked - sourceId) + if (words.isEmpty()) emptyMap() else mapOf(sourceId to words)
+        val record = JSONObject()
+        blocked.forEach { (key, list) -> record.put(key, org.json.JSONArray(list)) }
+        prefs.edit().putString("blocked", record.toString()).apply()
+        Blocking.rules = blocked
+        Feeds.invalidate(sourceId)
+    }
+
+    /** 把保存的设置交给各来源。启动时和每次修改后调用。 */
+    fun applyOptions() {
+        Pica.quality = option("pica", "quality") ?: "original"
+        JmComic.preferredHost = option("jmcomic", "host")
+        Blocking.rules = blocked
+    }
+
+    fun account(id: String): Map<String, String> = runCatching {
+        val record = JSONObject(prefs.getString("account-$id", "{}").orEmpty())
+        record.keys().asSequence().associateWith { record.getString(it) }
+    }.getOrDefault(emptyMap())
+
+    /** 登录或退出时加一，读它的界面（如书库的账户收藏）会随之刷新。 */
+    var accountsRevision by mutableStateOf(0)
+        private set
+
+    fun saveAccount(id: String, values: Map<String, String>) {
+        val editor = prefs.edit()
+        if (values.isEmpty()) editor.remove("account-$id") else editor.putString("account-$id", JSONObject(values).toString())
+        editor.apply()
+        accountsRevision++
+    }
+
+    private fun bookJson(book: OnlineBook) = JSONObject().put("id", book.id).put("title", book.title)
+        .put("cover", book.cover ?: "").put("status", book.status).put("source", book.source).put("author", book.author)
+
+    private fun bookOf(item: JSONObject) = OnlineBook(item.getString("id"), item.getString("title"),
+        item.optString("cover").takeIf(String::isNotBlank), item.optString("status"), item.getString("source"),
+        item.optString("author"))
+
+    private fun readBooks(key: String): List<OnlineBook> = runCatching {
+        val records = JSONArray(prefs.getString(key, "[]"))
+        List(records.length()) { bookOf(records.getJSONObject(it)) }
     }.getOrDefault(emptyList())
 
-    fun saveCustomSources(sources: List<ComicSource>) {
+    private fun writeBooks(key: String, books: List<OnlineBook>) {
         val records = JSONArray()
-        sources.forEach { source ->
-            records.put(JSONObject().put("id", source.id).put("name", source.name).put("url", source.url))
-        }
-        prefs.edit().putString("sources-custom", records.toString()).apply()
+        books.forEach { records.put(bookJson(it)) }
+        prefs.edit().putString(key, records.toString()).apply()
     }
+
+    private fun readProgress(): List<ReadingProgress> = runCatching {
+        val records = JSONArray(prefs.getString("online-progress", "[]"))
+        List(records.length()) { index ->
+            val item = records.getJSONObject(index)
+            ReadingProgress(bookOf(item.getJSONObject("book")), item.getString("chapterId"),
+                item.optString("chapterTitle"), item.optInt("page"), item.optInt("pageCount"), item.optLong("readAt"))
+        }
+    }.getOrDefault(emptyList())
 }

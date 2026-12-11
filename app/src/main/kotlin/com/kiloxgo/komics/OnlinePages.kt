@@ -1,60 +1,106 @@
 package com.kiloxgo.komics
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.LruCache
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.border
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
+import kotlin.math.roundToInt
 
 internal sealed interface SourceResult<out T> {
     data object Waiting : SourceResult<Nothing>
@@ -63,298 +109,639 @@ internal sealed interface SourceResult<out T> {
     data class Problem(val message: String) : SourceResult<Nothing>
 }
 
-@Composable
-internal fun RemoteSearchPage(
-    padding: PaddingValues,
-    online: Boolean,
-    setOnline: (Boolean) -> Unit,
-    enabled: Boolean,
-    onSources: () -> Unit,
-    onBook: (Book) -> Unit,
-    onRemoteBook: (OnlineBook) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var submitted by rememberSaveable { mutableStateOf("") }
-    var retry by rememberSaveable { mutableIntStateOf(0) }
-    var state by remember { mutableStateOf<SourceResult<List<OnlineBook>>>(SourceResult.Waiting) }
-    val focus = LocalFocusManager.current
-
-    fun submit() {
-        val term = query.trim()
-        if (term.isEmpty() || !enabled) return
-        focus.clearFocus()
-        submitted = term
-        retry++
+/** 封面和阅读页共用的图片解码与内存缓存。 */
+internal object Images {
+    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
-    LaunchedEffect(submitted, retry, online, enabled) {
-        if (!online || !enabled || submitted.isBlank()) {
-            state = SourceResult.Waiting
+    fun cached(key: String): Bitmap? = cache.get(key)
+
+    fun clear() = cache.evictAll()
+
+    suspend fun load(key: String, request: ImageRequest, maxWidth: Int): Bitmap {
+        cache.get(key)?.let { return it }
+        val data = Http.bytes(request.url, request.headers)
+        return withContext(Dispatchers.Default) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("图片无法解码")
+            val transform = request.transform
+            var sample = 1
+            // 需要还原切片的图片先按原尺寸还原，避免降采样后切片边界错位。
+            while ((transform == null && bounds.outWidth / (sample * 2) >= maxWidth) ||
+                (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) * 4 > 48_000_000L) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(data, 0, data.size,
+                BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: throw IOException("图片无法解码")
+            val result = if (transform == null) decoded else {
+                val restored = transform(decoded)
+                if (restored !== decoded) decoded.recycle()
+                if (restored.width <= maxWidth) restored else {
+                    val scaled = Bitmap.createScaledBitmap(restored, maxWidth,
+                        (restored.height.toLong() * maxWidth / restored.width).toInt().coerceAtLeast(1), true)
+                    if (scaled !== restored) restored.recycle()
+                    scaled
+                }
+            }
+            cache.put(key, result)
+            // 提前把位图交给渲染线程上传，首次绘制时不必在主线程等待。
+            result.prepareToDraw()
+            result
+        }
+    }
+}
+
+
+/**
+ * 阅读器。支持垂直滚动和纸质翻页两种模式。点按中间切换工具栏；
+ * 右上角菜单调整阅读设置；翻页模式缩略图在底部，滚动模式缩略图竖排在右侧。
+ */
+@Composable
+internal fun ReaderScreen(
+    book: OnlineBook,
+    chapters: List<OnlineChapter>,
+    chapter: OnlineChapter,
+    startPage: Int,
+    store: KomicsStore,
+    glass: Boolean,
+    top: Dp,
+    bottom: Dp,
+    back: () -> Unit,
+    switchChapter: (OnlineChapter) -> Unit,
+) {
+    val source = Sources.get(book.source)
+    var retry by remember(chapter.id) { mutableIntStateOf(0) }
+    var pages by remember(chapter.id) { mutableStateOf<SourceResult<List<PageImage>>>(SourceResult.Loading) }
+    var chrome by remember { mutableStateOf(true) }
+    var chapterList by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var widthIndex by remember { mutableIntStateOf(store.readerWidth) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    val paged = store.readerPaged
+    val rtl = store.readerRtl
+    val listState = remember(chapter.id) { LazyListState() }
+    val scope = rememberCoroutineScope()
+    val index = chapters.indexOfFirst { it.id == chapter.id }
+    // 章节按新到旧排列，下一章是前一项，上一章是后一项。
+    val next = chapters.getOrNull(index - 1)?.takeIf { index > 0 }
+    val previous = chapters.getOrNull(index + 1)?.takeIf { index >= 0 }
+    val density = LocalDensity.current
+    val maxWidth = with(density) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
+
+    LaunchedEffect(chapter.id, retry) {
+        pages = SourceResult.Loading
+        pages = try {
+            val list = source?.pages(book.id, chapter.id) ?: throw IOException("这个来源已不可用")
+            SourceResult.Ready(list)
+        } catch (error: IOException) {
+            ReaderHero.ready = true
+            SourceResult.Problem(error.message ?: "加载失败")
+        }
+    }
+    val list = (pages as? SourceResult.Ready)?.data.orEmpty()
+    val total = list.size
+    val turner = remember(chapter.id) { PageTurner() }
+    // 当前页在两种模式间共用，切换模式时停在同一页。
+    var current by remember(chapter.id) { mutableIntStateOf(0) }
+    LaunchedEffect(chapter.id, total, paged) {
+        if (total == 0) return@LaunchedEffect
+        val target = (if (current > 0) current else startPage).coerceIn(0, total - 1)
+        if (paged) {
+            turner.jump(target)
+            snapshotFlow { turner.index }.collect { current = it.coerceAtMost(total - 1) }
+        } else {
+            listState.scrollToItem(target)
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { current = it.coerceAtMost(total - 1) }
+        }
+    }
+    LaunchedEffect(chapter.id, total) {
+        if (total == 0) return@LaunchedEffect
+        snapshotFlow { current }.distinctUntilChanged().collect { page ->
+            store.saveProgress(ReadingProgress(book, chapter.id, chapter.title, page, total, System.currentTimeMillis()))
+        }
+    }
+    // 预读后面三页，翻到时直接显示。
+    LaunchedEffect(chapter.id, total, current) {
+        for (offset in 1..3) {
+            val page = list.getOrNull(current + offset) ?: break
+            if (Images.cached(page.key) == null) runCatching { Images.load(page.key, page.resolve(), maxWidth) }
+        }
+    }
+    LaunchedEffect(hint) {
+        if (hint != null) {
+            kotlinx.coroutines.delay(1100)
+            hint = null
+        }
+    }
+    BackHandler(chapterList || menu) { chapterList = false; menu = false }
+
+    fun seek(target: Int) {
+        if (paged) turner.jump(target.coerceIn(0, total)) else scope.launch { listState.scrollToItem(target) }
+    }
+    fun turn(forward: Boolean) {
+        val target = turner.index + if (forward) 1 else -1
+        when {
+            target < 0 -> previous?.let(switchChapter) ?: run { hint = "已经是第一页" }
+            target > total -> next?.let(switchChapter) ?: run { hint = "已经是最后一章" }
+            else -> scope.launch { turner.turn(forward) }
+        }
+    }
+
+    val widths = listOf(1f, 0.86f, 0.72f)
+    Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(paged, store.tapNextOnRight) {
+        detectTapGestures { offset ->
+            val third = size.width / 3f
+            val zone = when {
+                !paged -> 0
+                offset.x < third -> -1
+                offset.x > third * 2 -> 1
+                else -> 0
+            }
+            if (zone == 0) chrome = !chrome
+            else {
+                chrome = false
+                menu = false
+                turn(forward = (zone == 1) == store.tapNextOnRight)
+            }
+        }
+    }) {
+        val end: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Label("「${chapter.title}」读完了", 15, TextMuted)
+                if (next != null) PrimaryButton("下一章 · ${next.title}", Glyph.Next) { switchChapter(next) }
+                else Label("已经是最后一章", 13, TextMuted)
+            }
+        }
+        when (val result = pages) {
+            SourceResult.Waiting, SourceResult.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Label("正在读取「${chapter.title}」…", 15, TextMuted)
+            }
+            is SourceResult.Problem -> Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Label(result.message, 15, TextMuted)
+                TextAction("重试", { retry++ })
+            }
+            is SourceResult.Ready -> if (paged) {
+                PaperPages(turner, total + 1, rtl, Modifier.fillMaxSize(), bounds = { number, size ->
+                    // 按图片比例算出它在页面里的实际位置（宽度受「大小」设置限制，居中显示）。
+                    val bitmap = result.data.getOrNull(number)?.let { Images.cached(it.key) }
+                    val boxWidth = size.width * widths[widthIndex]
+                    if (bitmap == null || bitmap.height == 0) Rect(Offset.Zero, size) else {
+                        val scale = minOf(boxWidth / bitmap.width, size.height / bitmap.height)
+                        val shown = Size(bitmap.width * scale, bitmap.height * scale)
+                        Rect(Offset((size.width - shown.width) / 2f, (size.height - shown.height) / 2f), shown)
+                    }
+                }) { number ->
+                    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                        if (number < total) ReaderImage(result.data[number], maxWidth, number + 1,
+                            Modifier.fillMaxWidth(widths[widthIndex]), fit = true) { ReaderHero.ready = true }
+                        else end()
+                    }
+                }
+            } else LazyColumn(Modifier.fillMaxSize(), state = listState,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                contentPadding = PaddingValues(top = top, bottom = bottom + 40.dp)) {
+                itemsIndexed(result.data, key = { _, page -> page.key }) { number, page ->
+                    ReaderImage(page, maxWidth, number + 1, Modifier.fillMaxWidth(widths[widthIndex])) {
+                        ReaderHero.ready = true
+                    }
+                }
+                item(key = "end") { end() }
+            }
+        }
+
+        val enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.9f, stiffness = 500f)) { -it / 3 }
+        val exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it / 3 }
+        AnimatedVisibility(chrome, Modifier.align(Alignment.TopStart), enter = enter, exit = exit) {
+            Column(Modifier.fillMaxWidth().padding(top = top + 6.dp, start = 14.dp, end = 14.dp),
+                horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoundButton(Glyph.Back, "返回", glass, onClick = back)
+                    RoundButton(Glyph.List, "章节目录", glass) { chapterList = true }
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Label(chapter.title, 15, weight = FontWeight.SemiBold, lines = 1)
+                        Label(book.title, 12, TextMuted, lines = 1)
+                    }
+                    GlassPanel(glass, "大小", 23.dp, Modifier.size(46.dp).pressable(description = "页面大小") {
+                        widthIndex = (widthIndex + 1) % widths.size
+                        store.updateReaderWidth(widthIndex)
+                        hint = "页面宽度 ${(widths[widthIndex] * 100).roundToInt()}%"
+                    }) {
+                        Label("大小", 13, weight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
+                    }
+                    RoundButton(Glyph.More, "阅读设置", glass) { menu = !menu }
+                }
+                if (total > 0) GlassPanel(glass, "页码", 16.dp, Modifier.height(32.dp)) {
+                    Label("${(current + 1).coerceAtMost(total)}/$total 页", 13, weight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 12.dp))
+                }
+            }
+        }
+        // 翻页模式：缩略图横排在底部。
+        AnimatedVisibility(chrome && total > 0 && paged, Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.9f, stiffness = 500f)) { it / 3 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 3 }) {
+            GlassPanel(glass, "缩略图", 26.dp, Modifier.fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = bottom + 10.dp).height(84.dp)) {
+                ThumbnailStrip(list, current, vertical = false, reverse = rtl, seek = ::seek,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(26.dp)))
+            }
+        }
+        // 滚动模式：缩略图竖排在右侧。
+        AnimatedVisibility(chrome && total > 0 && !paged, Modifier.align(Alignment.CenterEnd),
+            enter = fadeIn(tween(180)) + slideInHorizontally(spring(dampingRatio = 0.9f, stiffness = 500f)) { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 2 }) {
+            GlassPanel(glass, "缩略图", 24.dp, Modifier.padding(end = 10.dp, top = top + 120.dp, bottom = bottom + 30.dp)
+                .width(64.dp).fillMaxHeight()) {
+                ThumbnailStrip(list, current, vertical = true, reverse = false, seek = ::seek,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)))
+            }
+        }
+        AnimatedVisibility(hint != null, Modifier.align(Alignment.Center), enter = fadeIn(), exit = fadeOut()) {
+            Label(hint.orEmpty(), 15, weight = FontWeight.SemiBold, modifier = Modifier
+                .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 11.dp))
+        }
+
+        // 阅读设置菜单：从右上角按钮处展开，子菜单在左侧单独弹出，主菜单尺寸不变。
+        if (menu) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { menu = false } })
+        AnimatedVisibility(menu, Modifier.align(Alignment.TopEnd).padding(top = top + 60.dp, end = 14.dp),
+            enter = fadeIn(tween(140)) + scaleIn(spring(dampingRatio = 0.82f, stiffness = 650f), initialScale = 0.88f,
+                transformOrigin = TransformOrigin(1f, 0f)),
+            exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.92f, transformOrigin = TransformOrigin(1f, 0f))) {
+            ReaderMenu(store, glass) { message -> hint = message }
+        }
+
+        AnimatedVisibility(chapterList, Modifier.fillMaxSize(), enter = fadeIn(tween(200)), exit = fadeOut(tween(180))) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) {
+                detectTapGestures { chapterList = false }
+            })
+        }
+        AnimatedVisibility(chapterList, Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) { it },
+            exit = slideOutVertically(tween(220)) { it }) {
+            ChapterSheet(chapters, chapter, bottom) { target ->
+                chapterList = false
+                if (target.id != chapter.id) switchChapter(target)
+            }
+        }
+    }
+}
+
+/**
+ * 纸质翻页状态。index 是停留的页；progress 为 0..1 表示把 index 页翻过去的进度，
+ * 负值表示把上一页翻回来。
+ */
+@Stable
+internal class PageTurner {
+    var index by mutableIntStateOf(0)
+        private set
+    var count by mutableIntStateOf(1)
+    val progress = Animatable(0f)
+
+    fun jump(target: Int) {
+        index = target.coerceIn(0, (count - 1).coerceAtLeast(0))
+    }
+
+    private val spec = spring<Float>(dampingRatio = 1f, stiffness = 500f)
+
+    // 点按翻页很快（Shiro 约 150 毫秒），拖动松手后按剩余距离补完。
+    private val quick = tween<Float>(230, easing = FastOutSlowInEasing)
+
+    suspend fun turn(forward: Boolean) {
+        if (forward && index >= count - 1 || !forward && index <= 0) return
+        progress.animateTo(if (forward) 1f else -1f, quick)
+        index += if (forward) 1 else -1
+        progress.snapTo(0f)
+    }
+
+    suspend fun drag(delta: Float) {
+        val min = if (index > 0) -1f else 0f
+        val max = if (index < count - 1) 1f else 0f
+        progress.snapTo((progress.value + delta).coerceIn(min, max))
+    }
+
+    suspend fun release(velocity: Float) {
+        val value = progress.value
+        val forward = value > 0f
+        val commit = kotlin.math.abs(value) > 0.32f || kotlin.math.abs(velocity) > 1.2f && (velocity > 0f) == forward
+        if (value != 0f && commit) turn(forward) else progress.animateTo(0f, spec)
+    }
+}
+
+/**
+ * 纸质翻页：上层页面从外侧边缘被掀起，翻起的部分露出纸背，折线处投下阴影，下一页在下面逐渐露出。
+ * 往回翻时把上一页按同样的方式翻回来。从右到左阅读时整体镜像。
+ */
+@Composable
+private fun PaperPages(turner: PageTurner, count: Int, rtl: Boolean, modifier: Modifier,
+                       bounds: (Int, Size) -> Rect = { _, size -> Rect(Offset.Zero, size) },
+                       page: @Composable (Int) -> Unit) {
+    turner.count = count
+    val scope = rememberCoroutineScope()
+    BoxWithConstraints(modifier.pointerInput(rtl) {
+        val tracker = VelocityTracker()
+        detectHorizontalDragGestures(
+            onDragStart = { tracker.resetTracking() },
+            onDragEnd = {
+                val speed = tracker.calculateVelocity().x / size.width
+                scope.launch { turner.release(if (rtl) speed else -speed) }
+            },
+            onDragCancel = { scope.launch { turner.release(0f) } },
+        ) { change, amount ->
+            tracker.addPosition(change.uptimeMillis, change.position)
+            change.consume()
+            scope.launch { turner.drag((if (rtl) amount else -amount) / size.width) }
+        }
+    }) {
+        val raw = turner.progress.value
+        // 往回翻等同于把上一页翻到 1 - |p| 的位置。
+        val topIndex = if (raw < 0f) turner.index - 1 else turner.index
+        val underIndex = if (raw < 0f) turner.index else turner.index + 1
+        val p = if (raw < 0f) 1f + raw else raw
+        val turning = raw != 0f
+        val layer = rememberGraphicsLayer()
+
+        if (turning && underIndex < count) Box(Modifier.fillMaxSize()) { key(underIndex) { page(underIndex) } }
+        if (topIndex in 0 until count) Box(Modifier.fillMaxSize().drawWithContent {
+            if (!turning) drawContent() else {
+                layer.record { this@drawWithContent.drawContent() }
+                drawPaperCurl(layer, p, rtl, bounds(topIndex, size))
+            }
+        }) { key(topIndex) { page(topIndex) } }
+    }
+}
+
+/**
+ * 把页面当成一张纸卷起来：折线左侧的部分平铺不动，折线右侧的部分绕一根半径为 R 的圆柱卷起，
+ * 卷过半圈后以纸背朝上平铺回本页上方。按竖条把页面图像映射到圆柱上：
+ * 弧长 s 处的内容画到 x = 折线 + R·sin(s/R)，过了四分之一圈就是纸背（左右镜像，并盖上一层纸色）。
+ * 所有位置先在「从外侧边缘翻起」的坐标 u 里算，从右到左阅读时再镜像成屏幕坐标。
+ */
+private fun DrawScope.drawPaperCurl(layer: GraphicsLayer, p: Float, rtl: Boolean, paperRect: Rect) {
+    // 只有图片本身是纸，图片外的黑边不参与翻页。
+    clipRect(paperRect.left, paperRect.top, paperRect.right, paperRect.bottom) {
+        translate(paperRect.left, paperRect.top) { curlPaper(layer, p, rtl, paperRect) }
+    }
+}
+
+private fun DrawScope.curlPaper(layer: GraphicsLayer, p: Float, rtl: Boolean, paperRect: Rect) {
+    val w = paperRect.width
+    val h = paperRect.height
+    fun drawPage() = translate(-paperRect.left, -paperRect.top) { drawLayer(layer) }
+    // 纸从外侧边缘卷成一根圆柱，向内滚动；卷进去的部分看不见，只露出圆柱这一条（宽度约为 R）。
+    val radius = w * 0.17f
+    val fold = (w + radius) * (1f - p) - radius
+    val lifted = w - fold
+    if (lifted <= 0f) { drawPage(); return }
+    fun x(u: Float) = if (rtl) w - u else u
+    fun band(from: Float, to: Float) = minOf(x(from), x(to)) to maxOf(x(from), x(to))
+
+    /** 把内容 [srcFrom, srcTo] 线性映射到 [dstFrom, dstTo]（都在 u 坐标里），可能镜像。 */
+    fun strip(srcFrom: Float, srcTo: Float, dstFrom: Float, dstTo: Float, paper: Float, shade: Float) {
+        if (kotlin.math.abs(dstTo - dstFrom) < 0.3f || srcTo - srcFrom < 0.01f) return
+        val k = (dstTo - dstFrom) / (srcTo - srcFrom)
+        val offset = if (rtl) w - dstFrom - k * (w - srcFrom) else dstFrom - k * srcFrom
+        val (left, right) = band(dstFrom, dstTo)
+        clipRect(left - 0.5f, 0f, right + 0.5f, h) {
+            withTransform({ translate(offset, 0f); scale(k, 1f, Offset.Zero) }) { drawPage() }
+            if (paper > 0f) drawRect(Color(0xFFF6F4F0).copy(alpha = paper), Offset(left - 0.5f, 0f), Size(right - left + 1f, h))
+            if (shade > 0f) drawRect(Color.Black.copy(alpha = shade), Offset(left - 0.5f, 0f), Size(right - left + 1f, h))
+        }
+    }
+
+    // 1. 还平铺着的部分。
+    if (fold > 0f) {
+        val (left, right) = band(0f, fold)
+        clipRect(left, 0f, right, h) { drawPage() }
+    }
+    // 2. 圆柱在下一页上的投影。
+    val reach = fold + radius
+    val (shadowLeft, shadowRight) = band(reach, reach + radius * 0.5f + 12f)
+    val shadowStrength = 0.38f * (1f - p * 0.5f)
+    drawRect(Brush.horizontalGradient(
+        if (rtl) listOf(Color.Transparent, Color.Black.copy(alpha = shadowStrength)) else listOf(Color.Black.copy(alpha = shadowStrength), Color.Transparent),
+        startX = shadowLeft, endX = shadowRight), Offset(shadowLeft, 0f), Size(shadowRight - shadowLeft, h))
+    val half = Math.PI.toFloat() / 2f
+    val arc = minOf(lifted / radius, 2f * half)
+    val steps = 16
+    // 3. 圆柱正面：内容沿圆柱向上卷，越往顶部越压缩、越暗。
+    for (i in 0 until steps) {
+        val t0 = minOf(arc, half) / steps * i
+        val t1 = minOf(arc, half) / steps * (i + 1)
+        strip(fold + radius * t0, fold + radius * t1, fold + radius * kotlin.math.sin(t0), fold + radius * kotlin.math.sin(t1),
+            0f, 0.28f * (t1 / half) * (t1 / half))
+    }
+    // 4. 圆柱背面：纸背朝外，内容左右镜像、透过纸色可见；顶部最亮，往回卷处渐暗。
+    if (arc > half) for (i in 0 until steps) {
+        val t0 = half + (arc - half) / steps * i
+        val t1 = half + (arc - half) / steps * (i + 1)
+        strip(fold + radius * t0, fold + radius * t1, fold + radius * kotlin.math.sin(t0), fold + radius * kotlin.math.sin(t1),
+            0.5f, 0.22f * ((t1 - half) / half))
+    }
+    // 5. 卷起处的细高光。
+    if (arc > half) {
+        val (left, right) = band(fold + radius - 3f, fold + radius)
+        drawRect(Color.White.copy(alpha = 0.35f), Offset(left, 0f), Size(right - left, h))
+    }
+}
+
+/** 阅读设置：主菜单固定尺寸，点开一项后子菜单在左侧对齐弹出。 */
+@Composable
+private fun ReaderMenu(store: KomicsStore, glass: Boolean, notify: (String) -> Unit) {
+    var open by remember { mutableStateOf<Int?>(null) }
+    val rowHeight = 60.dp
+    val sections = listOf(
+        Triple("阅读方向", Glyph.Refresh, if (store.readerRtl) "从右到左" else "从左到右"),
+        Triple("阅读模式", Glyph.Book, if (store.readerPaged) "翻页" else "垂直滚动"),
+        Triple("点按翻页", Glyph.Next, if (store.tapNextOnRight) "点右侧下一页" else "点左侧下一页"),
+    )
+    // 宽度固定：子菜单出现、消失时主菜单的位置不变。
+    // 主菜单若随布局移动，系统模糊会慢一帧跟上，右侧边缘就会闪一下。
+    Box(Modifier.width(228.dp + 8.dp + 176.dp)) {
+        // 子菜单与所点的那一行对齐，从这一行的左侧向左展开；换一行时旧的收回、新的在对应行展开。
+        AnimatedContent(open, Modifier.align(Alignment.TopStart), contentAlignment = Alignment.TopEnd, label = "子菜单",
+            transitionSpec = {
+                ((fadeIn(tween(130)) + scaleIn(spring(dampingRatio = 0.82f, stiffness = 650f), initialScale = 0.6f,
+                    transformOrigin = TransformOrigin(1f, 0.5f)) +
+                    slideInHorizontally(spring(dampingRatio = 0.85f, stiffness = 650f)) { it / 5 }) togetherWith
+                    (fadeOut(tween(90)) + scaleOut(tween(120), targetScale = 0.8f, transformOrigin = TransformOrigin(1f, 0.5f))))
+                    .using(SizeTransform(clip = false) { _, _ -> snap() })
+            }) { section ->
+            if (section == null) Box(Modifier.size(0.dp)) else
+            GlassPanel(glass, "子菜单", 18.dp, Modifier.padding(top = (8.dp + rowHeight * section - 14.dp).coerceAtLeast(0.dp)).width(176.dp)) {
+                run {
+                    Column(Modifier.padding(6.dp).pointerInput(Unit) { detectTapGestures { } }) {
+                        when (section) {
+                            0 -> {
+                                MenuChoice("从左到右", !store.readerRtl) { store.updateReader(rtl = false); notify("从左到右阅读") }
+                                MenuChoice("从右到左", store.readerRtl) { store.updateReader(rtl = true); notify("从右到左阅读") }
+                            }
+                            1 -> {
+                                MenuChoice("翻页", store.readerPaged) { store.updateReader(paged = true); notify("翻页模式") }
+                                MenuChoice("垂直滚动", !store.readerPaged) { store.updateReader(paged = false); notify("垂直滚动") }
+                            }
+                            else -> {
+                                MenuChoice("点右侧翻下一页", store.tapNextOnRight) { store.updateReader(nextOnRight = true) }
+                                MenuChoice("点左侧翻下一页", !store.tapNextOnRight) { store.updateReader(nextOnRight = false) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        GlassPanel(glass, "阅读设置", 22.dp, Modifier.align(Alignment.TopEnd).width(228.dp)) {
+            Column(Modifier.padding(vertical = 8.dp).pointerInput(Unit) { detectTapGestures { } }) {
+                sections.forEachIndexed { number, (title, glyph, value) ->
+                    MenuSection(title, glyph, value, open == number, rowHeight) { open = if (open == number) null else number }
+                }
+                if (!store.readerPaged) Label("方向和点按翻页在翻页模式下生效", 11, TextMuted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuSection(title: String, glyph: Glyph, value: String, active: Boolean, height: Dp, toggle: () -> Unit) {
+    val highlight by animateColorAsState(if (active) Color.White.copy(alpha = 0.1f) else Color.Transparent,
+        tween(140), label = "菜单高亮")
+    Row(Modifier.fillMaxWidth().height(height).padding(horizontal = 6.dp).clip(RoundedCornerShape(14.dp))
+        .background(highlight).pressable(description = title, onClick = toggle).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Symbol(glyph, TextMain, Modifier.size(18.dp))
+        Column(Modifier.weight(1f)) {
+            Label(title, 15)
+            Label(value, 12, TextMuted)
+        }
+        Symbol(Glyph.Chevron, if (active) TextMain else TextMuted, Modifier.size(14.dp).graphicsLayer { rotationZ = 180f })
+    }
+}
+
+@Composable
+private fun MenuChoice(text: String, selected: Boolean, choose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        .background(if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+        .pressable(description = text, onClick = choose).padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(16.dp)) { if (selected) Symbol(Glyph.Check, Accent, Modifier.fillMaxSize()) }
+        Label(text, 14, if (selected) TextMain else TextMuted, lines = 1)
+    }
+}
+
+/** 缩略图条：当前页高亮并保持居中，点按跳页。横排用于底部，竖排用于右侧。 */
+@Composable
+private fun ThumbnailStrip(pages: List<PageImage>, current: Int, vertical: Boolean, reverse: Boolean,
+                           seek: (Int) -> Unit, modifier: Modifier) {
+    val state = rememberLazyListState((current - 2).coerceAtLeast(0))
+    LaunchedEffect(current) {
+        val visible = state.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+        state.animateScrollToItem((current - visible / 2).coerceAtLeast(0))
+    }
+    val item: @Composable (Int, PageImage) -> Unit = { number, page ->
+        val active = number == current
+        val scale by animateFloatAsState(if (active) 1f else 0.86f, spring(stiffness = 600f), label = "缩略图")
+        Box(Modifier.size(42.dp, 60.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(5.dp))
+            .border(if (active) 2.dp else 0.dp, if (active) Accent else Color.Transparent, RoundedCornerShape(5.dp))
+            .pressable(description = "第 ${number + 1} 页") { seek(number) }) {
+            Thumbnail(page, number + 1)
+        }
+    }
+    if (vertical) LazyColumn(modifier, state = state, contentPadding = PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        itemsIndexed(pages, key = { _, page -> page.key }) { number, page -> item(number, page) }
+    } else LazyRow(modifier, state = state, reverseLayout = reverse, contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        itemsIndexed(pages, key = { _, page -> page.key }) { number, page -> item(number, page) }
+    }
+}
+
+@Composable
+private fun Thumbnail(page: PageImage, number: Int) {
+    val key = "${page.key}#thumb"
+    var bitmap by remember(key) { mutableStateOf(Images.cached(key)) }
+    LaunchedEffect(key) {
+        if (bitmap != null) return@LaunchedEffect
+        // 大图已经在内存里时直接缩小，否则单独按小尺寸加载。
+        bitmap = Images.cached(page.key)?.let { full ->
+            withContext(Dispatchers.Default) {
+                Bitmap.createScaledBitmap(full, 120, (full.height * 120L / full.width.coerceAtLeast(1)).toInt().coerceAtLeast(1), true)
+            }
+        } ?: runCatching { Images.load(key, page.resolve(), 120) }.getOrNull()
+    }
+    Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
+        val image = bitmap
+        if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Label("$number", 11, TextMuted)
+    }
+}
+
+@Composable
+private fun ChapterSheet(chapters: List<OnlineChapter>, current: OnlineChapter, bottom: Dp, select: (OnlineChapter) -> Unit) {
+    val ordered = chapters.asReversed()
+    val state = rememberLazyListState((ordered.indexOfFirst { it.id == current.id } - 3).coerceAtLeast(0))
+    Column(Modifier.fillMaxWidth().fillMaxHeight(0.62f)
+        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Surface)
+        .pointerInput(Unit) { detectTapGestures { } }.padding(bottom = bottom)) {
+        Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).size(38.dp, 5.dp)
+            .background(Color.White.copy(alpha = 0.25f), CircleShape))
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Label("章节目录", 20, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Label("共 ${chapters.size} 话", 13, TextMuted)
+        }
+        LazyColumn(state = state, contentPadding = PaddingValues(bottom = 12.dp)) {
+            itemsIndexed(ordered, key = { _, item -> item.id }) { number, item ->
+                val active = item.id == current.id
+                Row(Modifier.fillMaxWidth().pressable { select(item) }
+                    .background(if (active) Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Label("${number + 1}", 14, TextMuted, modifier = Modifier.width(30.dp))
+                    Label(item.title, 15, if (active) Accent else TextMain, if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        lines = 1, modifier = Modifier.weight(1f))
+                    if (active) Label("正在阅读", 12, Accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderImage(page: PageImage, maxWidth: Int, number: Int, modifier: Modifier, fit: Boolean = false, onShown: () -> Unit) {
+    var bitmap by remember(page.key) { mutableStateOf(Images.cached(page.key)) }
+    var failed by remember(page.key) { mutableStateOf<String?>(null) }
+    var attempt by remember(page.key) { mutableIntStateOf(0) }
+    LaunchedEffect(page.key, attempt) {
+        if (bitmap != null) {
+            onShown()
             return@LaunchedEffect
         }
-        state = SourceResult.Loading
-        state = try {
-            SourceResult.Ready(Manhuagui.search(submitted))
+        failed = null
+        try {
+            bitmap = Images.load(page.key, page.resolve(), maxWidth)
+            onShown()
         } catch (error: IOException) {
-            SourceResult.Problem(error.message.orEmpty())
+            failed = error.message ?: "加载失败"
         }
     }
-
-    val local = catalog.filter { book ->
-        listOf(book.title, book.genre, book.author).any { it.contains(query.trim(), ignoreCase = true) }
-    }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        contentPadding = padding, verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        item { Label("搜索", 30, weight = FontWeight.Bold) }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SourceSelector("漫画柜", online) { setOnline(true) }
-                SourceSelector("试读书目", !online) { setOnline(false) }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) {
-                    TextInput(query, { query = it.take(100) },
-                        if (online) "输入漫画名" else "作品、作者或分类",
-                        Glyph.Search, onSubmit = if (online) ::submit else null)
-                }
-                if (online && enabled) PrimaryButton("搜索", Glyph.Search, onClick = ::submit)
-            }
-        }
-        if (online) {
-            if (!enabled) {
-                item { OnlineMessage("漫画柜尚未启用", "管理来源", onSources) }
-            } else {
-                when (val result = state) {
-                    SourceResult.Waiting -> Unit
-                    SourceResult.Loading -> item { OnlineMessage("正在搜索「$submitted」…") }
-                    is SourceResult.Problem -> item { OnlineMessage(result.message, "重试", ::submit) }
-                    is SourceResult.Ready -> {
-                        if (result.data.isEmpty()) item { OnlineMessage("漫画柜里没有找到「$submitted」") }
-                        else {
-                            item { Label("「$submitted」的搜索结果", 16, TextMuted) }
-                            items(result.data, key = OnlineBook::id) { book ->
-                                OnlineBookRow(book) { onRemoteBook(book) }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            if (local.isEmpty()) item { OnlineMessage("没有找到匹配的作品") }
-            items(local, key = Book::id) { book ->
-                BookRow(book, "${book.author} · ${book.genre}", Glyph.Chevron) { onBook(book) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SourceSelector(text: String, active: Boolean, select: () -> Unit) {
-    val shape = RoundedCornerShape(50)
-    Label(text, 14, if (active) Backdrop else TextMain, FontWeight.SemiBold,
-        Modifier.clip(shape).background(if (active) Accent else Surface)
-            .selectable(active, role = Role.RadioButton, onClick = select).padding(horizontal = 15.dp, vertical = 9.dp))
-}
-
-@Composable
-private fun OnlineMessage(text: String, action: String? = null, click: () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(16.dp)).padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Label(text, 15, TextMuted)
-        if (action != null) TextAction(action, click)
-    }
-}
-
-@Composable
-private fun OnlineBookRow(book: OnlineBook, click: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Row(Modifier.fillMaxWidth().clip(shape).background(Surface)
-        .clickable(role = Role.Button, onClick = click).padding(11.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OnlineCover(book.cover, Modifier.size(49.dp, 67.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Label(book.title, 16, weight = FontWeight.SemiBold)
-            if (book.status.isNotBlank()) Label(book.status, 13, TextMuted)
-        }
-        Symbol(Glyph.Chevron, Accent, size = 18.dp)
-    }
-}
-
-private val coverCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
-}
-
-@Composable
-private fun OnlineCover(url: String?, modifier: Modifier) {
-    var cover by remember(url) { mutableStateOf(url?.let(coverCache::get)) }
-    LaunchedEffect(url) {
-        if (url != null && cover == null) cover = withContext(Dispatchers.IO) { fetchCover(url) }
-    }
-    Box(modifier.clip(RoundedCornerShape(9.dp)).background(Raised), contentAlignment = Alignment.Center) {
-        val image = cover
-        if (image == null) Symbol(Glyph.Library, TextMuted)
-        else Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    }
-}
-
-private fun fetchCover(url: String): Bitmap? {
-    val limit = 1_000_000
-    val connection = URL(url).openConnection() as HttpsURLConnection
-    try {
-        connection.connectTimeout = 5000
-        connection.readTimeout = 5000
-        connection.instanceFollowRedirects = false
-        if (connection.responseCode != 200 || connection.contentType?.startsWith("image/") != true) return null
-        val data = connection.inputStream.use { input ->
-            val buffer = ByteArray(8192)
-            val bytes = java.io.ByteArrayOutputStream()
-            while (bytes.size() <= limit) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                bytes.write(buffer, 0, count)
-            }
-            if (bytes.size() > limit) return null
-            bytes.toByteArray()
-        }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-        val longest = maxOf(bounds.outWidth, bounds.outHeight)
-        if (longest !in 1..8192) return null
-        val options = BitmapFactory.Options().apply { inSampleSize = (longest / 320).coerceAtLeast(1) }
-        return BitmapFactory.decodeByteArray(data, 0, data.size, options)?.also { coverCache.put(url, it) }
-    } catch (_: IOException) {
-        return null
-    } finally {
-        connection.disconnect()
-    }
-}
-
-@Composable
-internal fun OnlineDetailPage(
-    padding: PaddingValues,
-    bookId: String,
-    entryTitle: String,
-    detail: SourceResult<OnlineDetail>,
-    retry: () -> Unit,
-    open: (OnlineChapter) -> Unit,
-) {
-    var reverse by rememberSaveable(bookId) { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp),
-        contentPadding = padding, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        when (detail) {
-            SourceResult.Waiting, SourceResult.Loading -> item { OnlineMessage("正在加载章节…") }
-            is SourceResult.Problem -> item { OnlineMessage(detail.message, "重试", retry) }
-            is SourceResult.Ready -> {
-                val data = detail.data
-                item {
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-                        OnlineCover(data.book.cover, Modifier.size(98.dp, 135.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Label(data.book.title.ifBlank { entryTitle }, 24, weight = FontWeight.Bold)
-                            Label(data.book.status.ifBlank { "漫画柜" }, 13, TextMuted)
-                        }
-                    }
-                    if (data.description.isNotBlank()) Label(data.description, 14, TextMuted, lines = 5)
-                }
-                item {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Label("章节 · ${data.chapters.size}", 19, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        TextAction(if (reverse) "最早优先" else "最新优先", { reverse = !reverse })
-                    }
-                }
-                val chapters = if (reverse) data.chapters.asReversed() else data.chapters
-                if (chapters.isEmpty()) item { OnlineMessage("该作品暂无可显示的章节") }
-                items(chapters, key = OnlineChapter::id) { chapter ->
-                    val shape = RoundedCornerShape(14.dp)
-                    Row(Modifier.fillMaxWidth().clip(shape).background(Surface)
-                        .clickable(role = Role.Button) { open(chapter) }.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Label(chapter.title, 15, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        if (chapter.group.isNotEmpty()) Label(chapter.group, 12, TextMuted)
-                        Symbol(Glyph.Chevron, Accent, size = 16.dp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Suppress("SetJavaScriptEnabled")
-@Composable
-internal fun OnlineReaderPage(
-    padding: PaddingValues,
-    bookId: String,
-    chapterId: String,
-    onChapter: (String) -> Unit,
-) {
-    val onChapterChanged by rememberUpdatedState(onChapter)
-    var requestedChapter by remember(bookId) { mutableStateOf("") }
-    var progress by remember(bookId) { mutableIntStateOf(0) }
-    var problem by remember(bookId) { mutableStateOf<String?>(null) }
-    var retry by remember(bookId) { mutableIntStateOf(0) }
-    Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() - 16.dp)) {
-        androidx.compose.runtime.key(retry) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { context ->
-                    WebView(context).apply {
-                        setBackgroundColor(android.graphics.Color.rgb(12, 22, 27))
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.javaScriptCanOpenWindowsAutomatically = false
-                        settings.setSupportMultipleWindows(false)
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                request.isForMainFrame && Manhuagui.chapterAt(request.url, bookId) == null
-
-                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                                val openedChapter = Manhuagui.chapterAt(Uri.parse(url), bookId) ?: return
-                                requestedChapter = openedChapter
-                                onChapterChanged(openedChapter)
-                                problem = null
-                            }
-
-                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                if (request.isForMainFrame) problem = "章节未能加载，请检查网络后重试。"
-                            }
-
-                            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-                                if (request.isForMainFrame) problem = "漫画柜返回 HTTP ${errorResponse.statusCode}。"
-                            }
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView, percent: Int) { progress = percent }
-                        }
-                        requestedChapter = chapterId
-                        loadUrl(Manhuagui.readerUrl(bookId, chapterId))
-                    }
-                },
-                onRelease = { view -> view.stopLoading(); view.destroy() },
-                update = { view ->
-                    if (requestedChapter != chapterId) {
-                        requestedChapter = chapterId
-                        view.loadUrl(Manhuagui.readerUrl(bookId, chapterId))
-                    }
-                },
-            )
-        }
-        Crossfade(progress in 1..99, animationSpec = tween(150), label = "阅读加载") { loading ->
-            if (loading && problem == null) {
-                Box(Modifier.fillMaxWidth(progress.coerceIn(1, 100) / 100f).height(2.dp).background(Accent))
-            }
-        }
-        problem?.let { message ->
-            Box(Modifier.fillMaxSize().background(Backdrop).padding(20.dp), contentAlignment = Alignment.Center) {
-                OnlineMessage(message, "重试") { progress = 0; problem = null; retry++ }
+    val image = bitmap
+    val alpha by animateFloatAsState(if (image != null) 1f else 0f, tween(220), label = "页面淡入")
+    if (image != null) {
+        if (fit) Image(image.asImageBitmap(), "第 $number 页", modifier.fillMaxHeight().graphicsLayer { this.alpha = alpha },
+            contentScale = ContentScale.Fit)
+        else Image(image.asImageBitmap(), "第 $number 页",
+            modifier.aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1)).graphicsLayer { this.alpha = alpha },
+            contentScale = ContentScale.FillWidth)
+    } else {
+        Box(modifier.aspectRatio(0.7f), contentAlignment = Alignment.Center) {
+            val message = failed
+            if (message == null) Label("$number", 30, TextMuted.copy(alpha = 0.5f), FontWeight.Bold)
+            else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Label("第 $number 页：$message", 13, TextMuted)
+                TextAction("重试", { attempt++ })
             }
         }
     }

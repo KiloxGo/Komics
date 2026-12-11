@@ -134,7 +134,11 @@ class MiGlassView @JvmOverloads constructor(
         }
 
         val selected = pendingMaterial ?: return true
-        if (!carrier.isAttachedToWindow || carrier.width <= 0 || carrier.height <= 0) return true
+        if (!carrier.isAttachedToWindow || carrier.width <= 0 || carrier.height <= 0) {
+            // 画面静止时不会再有下一帧，主动再请求一次绘制，否则模糊永远不会应用。
+            postInvalidateOnAnimation()
+            return true
+        }
         pendingMaterial = null
         val failure = NativeGlass.apply(carrier, selected)
         if (failure != null) {
@@ -144,6 +148,7 @@ class MiGlassView @JvmOverloads constructor(
         }
         appliedWidth = carrier.width
         appliedHeight = carrier.height
+        (carrier.background as? GradientDrawable)?.setColor(Color.TRANSPARENT)
         setStatus(Status.Applied)
         return true
     }
@@ -174,7 +179,8 @@ class MiGlassView @JvmOverloads constructor(
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             background = GradientDrawable().apply {
                 cornerRadius = radius
-                setColor(if (plain) fallbackColor else Color.TRANSPARENT)
+                // 等待模糊生效期间也先显示底色，避免面板只剩文字。
+                setColor(fallbackColor)
             }
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
