@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Komics</string>
+    <style name="Theme.Komics" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C161B</item>
+        <item name="android:colorAccent">#BAECDC</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
