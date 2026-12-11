@@ -6,7 +6,7 @@
 
 **一个简洁、流畅的原生 Android 漫画阅读器**
 
-[![Release](https://img.shields.io/github/v/release/KiloxGo/Komics?style=flat-square&color=8AB4F8)](https://github.com/KiloxGo/Komics/releases)
+[![Release](https://img.shields.io/badge/release-v0.4.0-8AB4F8?style=flat-square)](https://github.com/KiloxGo/Komics/releases)
 ![Android](https://img.shields.io/badge/Android-11%2B-34A853?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-1.9-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
