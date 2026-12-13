@@ -111,13 +111,30 @@ internal sealed interface SourceResult<out T> {
 
 /** 封面和阅读页共用的图片解码与内存缓存。 */
 internal object Images {
-    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6).toInt()) {
+    private const val DEFAULT_CACHE = 512 * 1024 * 1024
+
+    private val cache = object : LruCache<String, Bitmap>(DEFAULT_CACHE) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
     fun cached(key: String): Bitmap? = cache.get(key)
 
+    /** 图片的宽高比。位图被挤出缓存后仍然保留，翻页时靠它确定图片的位置。 */
+    private val ratios = java.util.concurrent.ConcurrentHashMap<String, Float>()
+
+    fun ratio(key: String): Float? = ratios[key]
+
     fun clear() = cache.evictAll()
+
+    /** 位图存放在原生内存里，不占 Java 堆。默认 512 MB，内存小的手机最多用总内存的八分之一。 */
+    fun configure(context: android.content.Context) {
+        val info = android.app.ActivityManager.MemoryInfo()
+        context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(info)
+        cache.resize(minOf(DEFAULT_CACHE.toLong(), info.totalMem / 8).toInt())
+    }
+
+    /** 应用在后台时只留一小部分，避免因占用内存过多被系统结束。 */
+    fun trim() = cache.trimToSize(64 * 1024 * 1024)
 
     suspend fun load(key: String, request: ImageRequest, maxWidth: Int): Bitmap {
         cache.get(key)?.let { return it }
@@ -144,6 +161,7 @@ internal object Images {
                     scaled
                 }
             }
+            ratios[key] = result.width.toFloat() / result.height
             cache.put(key, result)
             // 提前把位图交给渲染线程上传，首次绘制时不必在主线程等待。
             result.prepareToDraw()
@@ -286,13 +304,11 @@ internal fun ReaderScreen(
             is SourceResult.Ready -> if (paged) {
                 PaperPages(turner, total + 1, rtl, Modifier.fillMaxSize(), bounds = { number, size ->
                     // 按图片比例算出它在页面里的实际位置（宽度受「大小」设置限制，居中显示）。
-                    val bitmap = result.data.getOrNull(number)?.let { Images.cached(it.key) }
-                    val boxWidth = size.width * widths[widthIndex]
-                    if (bitmap == null || bitmap.height == 0) Rect(Offset.Zero, size) else {
-                        val scale = minOf(boxWidth / bitmap.width, size.height / bitmap.height)
-                        val shown = Size(bitmap.width * scale, bitmap.height * scale)
-                        Rect(Offset((size.width - shown.width) / 2f, (size.height - shown.height) / 2f), shown)
-                    }
+                    // 还没加载出来的页面用占位框的比例。
+                    val ratio = result.data.getOrNull(number)?.let { Images.ratio(it.key) } ?: 0.7f
+                    val shownWidth = minOf(size.width * widths[widthIndex], size.height * ratio)
+                    val shown = Size(shownWidth, shownWidth / ratio)
+                    Rect(Offset((size.width - shown.width) / 2f, (size.height - shown.height) / 2f), shown)
                 }) { number ->
                     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
                         if (number < total) ReaderImage(result.data[number], maxWidth, number + 1,
@@ -464,7 +480,15 @@ private fun PaperPages(turner: PageTurner, count: Int, rtl: Boolean, modifier: M
         val turning = raw != 0f
         val layer = rememberGraphicsLayer()
 
-        if (turning && underIndex < count) Box(Modifier.fillMaxSize()) { key(underIndex) { page(underIndex) } }
+        // 两页图片大小不同时，下一页超出本页图片的部分也跟着折线露出，不会一开始就整块出现。
+        if (turning && underIndex < count) Box(Modifier.fillMaxSize().drawWithContent {
+            val paper = bounds(topIndex, size)
+            val margin = if (rtl) size.width - paper.right else paper.left
+            val edge = (margin + curlReach(paper.width, p) - margin * p).coerceIn(0f, size.width)
+            clipRect(left = if (rtl) 0f else edge, right = if (rtl) size.width - edge else size.width) {
+                this@drawWithContent.drawContent()
+            }
+        }) { key(underIndex) { page(underIndex) } }
         if (topIndex in 0 until count) Box(Modifier.fillMaxSize().drawWithContent {
             if (!turning) drawContent() else {
                 layer.record { this@drawWithContent.drawContent() }
@@ -487,13 +511,25 @@ private fun DrawScope.drawPaperCurl(layer: GraphicsLayer, p: Float, rtl: Boolean
     }
 }
 
+private fun curlRadius(width: Float) = width * 0.17f
+
+private fun curlFold(width: Float, p: Float) = (width + curlRadius(width)) * (1f - p) - curlRadius(width)
+
+/** 圆柱最外侧的位置：再往外就是已经露出来的下一页。 */
+private fun curlReach(width: Float, p: Float): Float {
+    val radius = curlRadius(width)
+    val fold = curlFold(width, p)
+    val angle = ((width - fold) / radius).coerceIn(0f, Math.PI.toFloat() / 2f)
+    return fold + radius * kotlin.math.sin(angle)
+}
+
 private fun DrawScope.curlPaper(layer: GraphicsLayer, p: Float, rtl: Boolean, paperRect: Rect) {
     val w = paperRect.width
     val h = paperRect.height
     fun drawPage() = translate(-paperRect.left, -paperRect.top) { drawLayer(layer) }
     // 纸从外侧边缘卷成一根圆柱，向内滚动；卷进去的部分看不见，只露出圆柱这一条（宽度约为 R）。
-    val radius = w * 0.17f
-    val fold = (w + radius) * (1f - p) - radius
+    val radius = curlRadius(w)
+    val fold = curlFold(w, p)
     val lifted = w - fold
     if (lifted <= 0f) { drawPage(); return }
     fun x(u: Float) = if (rtl) w - u else u
@@ -504,11 +540,15 @@ private fun DrawScope.curlPaper(layer: GraphicsLayer, p: Float, rtl: Boolean, pa
         if (kotlin.math.abs(dstTo - dstFrom) < 0.3f || srcTo - srcFrom < 0.01f) return
         val k = (dstTo - dstFrom) / (srcTo - srcFrom)
         val offset = if (rtl) w - dstFrom - k * (w - srcFrom) else dstFrom - k * srcFrom
-        val (left, right) = band(dstFrom, dstTo)
-        clipRect(left - 0.5f, 0f, right + 0.5f, h) {
+        // 边界对齐到整像素，相邻竖条既不重叠也不留缝，纸背上不会出现细线。
+        val (from, to) = band(dstFrom, dstTo)
+        val left = kotlin.math.round(from)
+        val right = kotlin.math.round(to)
+        if (right <= left) return
+        clipRect(left, 0f, right, h) {
             withTransform({ translate(offset, 0f); scale(k, 1f, Offset.Zero) }) { drawPage() }
-            if (paper > 0f) drawRect(Color(0xFFF6F4F0).copy(alpha = paper), Offset(left - 0.5f, 0f), Size(right - left + 1f, h))
-            if (shade > 0f) drawRect(Color.Black.copy(alpha = shade), Offset(left - 0.5f, 0f), Size(right - left + 1f, h))
+            if (paper > 0f) drawRect(Color(0xFFF6F4F0).copy(alpha = paper), Offset(left, 0f), Size(right - left, h))
+            if (shade > 0f) drawRect(Color.Black.copy(alpha = shade), Offset(left, 0f), Size(right - left, h))
         }
     }
 
