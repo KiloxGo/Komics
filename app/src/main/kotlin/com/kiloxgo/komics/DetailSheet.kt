@@ -102,12 +102,12 @@ private fun DetailCard(
         mutableStateOf<SourceResult<OnlineDetail>>(Feeds.cachedDetail(book)?.let { SourceResult.Ready(it) } ?: SourceResult.Loading)
     }
     LaunchedEffect(book.key, attempt) {
-        if (result is SourceResult.Ready) return@LaunchedEffect
-        result = SourceResult.Loading
+        val cached = result as? SourceResult.Ready
+        if (cached == null) result = SourceResult.Loading
         result = try {
-            SourceResult.Ready(Feeds.detail(book))
+            SourceResult.Ready(Feeds.detail(book, force = attempt > 0))
         } catch (error: IOException) {
-            SourceResult.Problem(error.message ?: "加载失败")
+            cached ?: SourceResult.Problem(error.message ?: "加载失败")
         }
     }
     var theme by remember(book.key) { mutableStateOf(Raised) }
@@ -226,6 +226,7 @@ private fun DetailCard(
                             Label("章节目录", 19, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             if (chapters.size > 1) TextAction(if (reverse) "正序" else "倒序", { reverse = !reverse }, color = TextMuted)
                             Label("全部 ${chapters.size} 话", 14, TextMuted)
+                            TextAction("刷新", { attempt++ }, color = TextMuted)
                         }
                     }
                 }
