@@ -486,7 +486,7 @@ private fun AccountDialog(sourceName: String, account: SourceAccount, store: Kom
                     scope.launch {
                         try {
                             store.saveAccount(account.id, account.signIn(values.toMap()))
-                                    values.clear()
+                            values.clear()
                             summary = account.summary()
                             message = "已保存"
                         } catch (error: IOException) {
@@ -540,7 +540,7 @@ internal fun AboutPage(padding: PaddingValues) {
         Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(panelShape).background(Surface).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Label("Komics", 24, weight = FontWeight.Bold)
-            Label("0.4.0 · Android", 13, Accent)
+            Label("0.4.2 · Android", 13, Accent)
             Label("原生漫画阅读器。内置漫画柜、哔咔漫画、禁漫天堂、nhentai、E-Hentai 和 ExHentai。", 14, TextMuted)
             Label("柔光玻璃由 MiGlassKit 提供，MIT 许可证。", 14, TextMuted)
         }

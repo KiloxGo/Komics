@@ -512,19 +512,10 @@ internal fun PagedBooks(
         loading = true
         error = null
         try {
-            while (!ended) {
-                val found = load(page + 1)
-                page++
-                if (found.isEmpty()) {
-                    ended = true
-                    break
-                }
-                val merged = (books + visible(found)).distinctBy(OnlineBook::key)
-                if (merged.size > books.size) {
-                    books = merged
-                    break
-                }
-            }
+            val result = nextBookPage(page, books, visible, load)
+            page = result.page
+            books = result.books
+            ended = result.ended
         } catch (failure: IOException) {
             error = failure.message ?: "加载失败"
         } finally {

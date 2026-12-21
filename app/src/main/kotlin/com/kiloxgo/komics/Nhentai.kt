@@ -38,7 +38,7 @@ internal object Nhentai : OnlineSource, AccountFavorites {
     }
 
     private var servers: Pair<List<String>, List<String>>? = null
-    private val details = LruCache<String, JSONObject>(24)
+    private val details = LruCache<String, Pair<Long, JSONObject>>(24)
     override fun invalidateCache() { details.evictAll() }
 
     private fun headers(): Map<String, String> = buildMap {
@@ -118,9 +118,9 @@ internal object Nhentai : OnlineSource, AccountFavorites {
 
     private suspend fun gallery(galleryId: String): JSONObject {
         require(galleryId.all(Char::isDigit))
-        details.get(galleryId)?.let { return it }
+        details.get(galleryId)?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.let { return it.second }
         val body = json("/galleries/$galleryId")
-        return parsing(name) { JSONObject(body) }.also { details.put(galleryId, it) }
+        return parsing(name) { JSONObject(body) }.also { details.put(galleryId, System.currentTimeMillis() to it) }
     }
 
     override val favoritesReady get() = apiKey != null

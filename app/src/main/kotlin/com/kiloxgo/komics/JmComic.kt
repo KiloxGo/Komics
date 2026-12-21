@@ -52,7 +52,7 @@ internal object JmComic : OnlineSource, AccountFavorites {
     /** 用户选的图片分流，null 为自动。 */
     @Volatile var preferredHost: String? = null
     val imageHostChoices get() = imageHosts
-    private val albums = LruCache<String, JSONObject>(16)
+    private val albums = LruCache<String, Pair<Long, JSONObject>>(16)
     override fun invalidateCache() { albums.evictAll() }
 
     override fun coverHeaders() = mapOf("User-Agent" to userAgent)
@@ -286,10 +286,10 @@ internal object JmComic : OnlineSource, AccountFavorites {
 
     private suspend fun album(albumId: String): JSONObject {
         require(albumId.all(Char::isDigit))
-        albums.get(albumId)?.let { return it }
+        albums.get(albumId)?.takeIf { System.currentTimeMillis() - it.first < 60_000 }?.let { return it.second }
         val data = api("/album?id=$albumId") as? JSONObject ?: throw IOException("没有找到 JM$albumId")
         if (data.optString("name").let { it.isBlank() || it == "null" }) throw IOException("没有找到 JM$albumId")
-        return data.also { albums.put(albumId, it) }
+        return data.also { albums.put(albumId, System.currentTimeMillis() to it) }
     }
 
     private fun strings(array: JSONArray?): List<String> =
