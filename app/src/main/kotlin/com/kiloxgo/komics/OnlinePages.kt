@@ -262,10 +262,9 @@ internal fun ReaderScreen(
     var catalogError by remember(book.key) { mutableStateOf<String?>(null) }
     var catalogRetry by remember(book.key) { mutableIntStateOf(0) }
     LaunchedEffect(book.key, catalogRetry) {
-        if (catalog.isNotEmpty()) return@LaunchedEffect
         catalogError = null
         try {
-            catalog = Feeds.detail(book).chapters
+            catalog = Feeds.detail(book, force = catalogRetry > 0).chapters
         } catch (error: IOException) {
             catalogError = error.message ?: "章节目录加载失败"
         }

@@ -37,13 +37,14 @@ internal open class EHentaiSite(
     // nw=1 跳过内容提醒页。
     private fun headers() = mapOf("Cookie" to EHentaiAccount.cookie(), "Referer" to "$origin/")
 
-    override fun coverHeaders() = headers()
+    override fun coverHeaders() = mapOf("Referer" to "$origin/")
 
     protected open fun ready() = Unit
 
     private suspend fun document(url: String): Document {
         ready()
-        val text = Http.text(url, name, headers())
+        if (Uri.parse(url).host != Uri.parse(origin).host) throw IOException("图册链接无效")
+        val text = Http.text(url, name, headers(), Http.plain)
         if (text.isBlank()) throw IOException("$name 返回了空白页面，账户可能没有里站权限")
         if (text.startsWith("Your IP address has been temporarily banned")) {
             throw IOException("$name 暂时封禁了当前 IP，请稍后再试")
@@ -61,6 +62,10 @@ internal open class EHentaiSite(
 
     /** 列表页用 next=<gid> 游标翻页：记下每个列表上一页的「下一页」链接。 */
     private val nextPages = LruCache<String, String>(64)
+    override fun invalidateCache() {
+        pageLinks.evictAll()
+        nextPages.evictAll()
+    }
 
     private suspend fun listing(firstUrl: String, page: Int): List<OnlineBook> {
         val url = if (page <= 1) firstUrl else nextPages.get("$firstUrl#${page - 1}") ?: return emptyList()
@@ -175,7 +180,7 @@ internal open class EHentaiSite(
                     doc.selectFirst("img#img")?.absUrl("src")?.takeIf(String::isNotBlank)
                         ?: throw IOException("这一页的图片地址没有找到")
                 }
-                ImageRequest(src, mapOf("Referer" to link, "Cookie" to EHentaiAccount.cookie()))
+                ImageRequest(src, mapOf("Referer" to link))
             }
         }
     }

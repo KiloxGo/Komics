@@ -50,6 +50,7 @@ internal object Feeds {
         home.clear(sourceId)
         categories.clear(sourceId)
         details.evictAll()
+        Sources.get(sourceId)?.invalidateCache()
     }
 
     private data class CachedDetail(val value: OnlineDetail, val updatedAt: Long)

@@ -120,8 +120,6 @@ private fun DetailCard(
     val favorite = store.isFavorite(book)
     var reverse by remember(book.key) { mutableStateOf(false) }
     val remote = Sources.get(book.source) as? AccountFavorites
-    val remoteName = Sources.get(book.source)?.name.orEmpty()
-    val syncScope = androidx.compose.runtime.rememberCoroutineScope()
     var syncMessage by remember(book.key) { mutableStateOf<String?>(null) }
     LaunchedEffect(syncMessage) {
         if (syncMessage != null) {
@@ -132,7 +130,8 @@ private fun DetailCard(
     // 卡片展开后查一次账户收藏状态；网站上已收藏的书在本机也标为已收藏。
     LaunchedEffect(book.key, ready) {
         if (!ready || remote?.favoritesReady != true) return@LaunchedEffect
-        if (runCatching { remote.isFavorite(book.id) }.getOrDefault(false)) store.setFavorite(shown, true)
+        if (runCatching { remote.isFavorite(book.id) }.getOrDefault(false) && book.key !in store.syncingFavorites)
+            store.setFavorite(shown, true)
     }
     var coverBounds by remember(book.key) { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     // 进入阅读器前记下封面位置，供放大过渡使用。
@@ -178,19 +177,11 @@ private fun DetailCard(
                                 chapters.isNotEmpty() -> open(chapters.last(), 0)
                             }
                         }
-                        PrimaryButton(if (favorite) "已收藏" else "收藏", if (favorite) Glyph.StarFilled else Glyph.Star,
+                        val syncing = book.key in store.syncingFavorites
+                        PrimaryButton(if (syncing) "同步中…" else if (favorite) "已收藏" else "收藏",
+                            if (favorite) Glyph.StarFilled else Glyph.Star,
                             Modifier.weight(1f), filled = !favorite) {
-                            val target = !favorite
-                            store.setFavorite(shown, target)
-                            // 登录了来源账户时，同时加入或移出网站收藏。
-                            if (remote?.favoritesReady == true) syncScope.launch {
-                                syncMessage = try {
-                                    remote.setFavorite(book.id, target)
-                                    if (target) "已同步到${remoteName}账户收藏" else "已从${remoteName}账户收藏移除"
-                                } catch (error: IOException) {
-                                    "账户收藏同步失败：${error.message ?: "请稍后重试"}"
-                                }
-                            }
+                            if (!syncing) store.syncFavorite(shown, !favorite) { syncMessage = it }
                         }
                     }
                     androidx.compose.animation.AnimatedVisibility(syncMessage != null) {

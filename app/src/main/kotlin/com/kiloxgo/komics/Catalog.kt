@@ -7,6 +7,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.IOException
 
 data class ComicSource(
     val id: String,
@@ -47,6 +52,7 @@ internal data class ReadingProgress(
 /** 收藏、阅读进度、浏览记录和设置。列表都放在 Compose 状态里，界面会随修改自动刷新。 */
 internal class KomicsStore(context: Context) {
     private val prefs = context.getSharedPreferences("komics", Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     var favorites by mutableStateOf(readBooks("online-favorites"))
         private set
@@ -97,27 +103,45 @@ internal class KomicsStore(context: Context) {
         writeBooks("online-favorites", favorites)
     }
 
+    var syncingFavorites by mutableStateOf(setOf<String>())
+        private set
+
+    fun syncFavorite(book: OnlineBook, target: Boolean, onMessage: (String) -> Unit) {
+        val remote = Sources.get(book.source) as? AccountFavorites
+        if (remote?.favoritesReady != true) {
+            setFavorite(book, target)
+            return
+        }
+        if (book.key in syncingFavorites) return
+        syncingFavorites = syncingFavorites + book.key
+        scope.launch {
+            try {
+                remote.setFavorite(book.id, target)
+                setFavorite(book, target)
+                onMessage(if (target) "已同步收藏" else "已同步取消收藏")
+            } catch (error: IOException) {
+                onMessage("收藏同步失败：${error.message ?: "请稍后重试"}")
+            } finally {
+                syncingFavorites = syncingFavorites - book.key
+            }
+        }
+    }
+
     fun progressOf(book: OnlineBook): ReadingProgress? = progress.find { it.book.key == book.key }
 
     fun saveProgress(entry: ReadingProgress) {
         progress = (listOf(entry) + progress.filter { it.book.key != entry.book.key })
-        persistProgress()
+        prefs.edit().putString("progress:${entry.book.key}", progressJson(entry).toString()).apply()
     }
 
     fun removeProgress(book: OnlineBook) {
         progress = progress.filter { it.book.key != book.key }
-        persistProgress()
+        prefs.edit().remove("progress:${book.key}").apply()
     }
 
-    private fun persistProgress() {
-        val records = JSONArray()
-        progress.forEach { item ->
-            records.put(JSONObject().put("book", bookJson(item.book)).put("chapterId", item.chapterId)
-                .put("chapterTitle", item.chapterTitle).put("page", item.page).put("pageCount", item.pageCount)
-                .put("readAt", item.readAt))
-        }
-        prefs.edit().putString("online-progress", records.toString()).apply()
-    }
+    private fun progressJson(item: ReadingProgress) = JSONObject().put("book", bookJson(item.book))
+        .put("chapterId", item.chapterId).put("chapterTitle", item.chapterTitle)
+        .put("page", item.page).put("pageCount", item.pageCount).put("readAt", item.readAt)
 
     fun addHistory(book: OnlineBook) {
         history = (listOf(book) + history.filter { it.key != book.key }).take(300)
@@ -189,6 +213,8 @@ internal class KomicsStore(context: Context) {
         if (values.isEmpty()) editor.remove("account-$id") else editor.putString("account-$id", JSONObject(values).toString())
         editor.apply()
         accountsRevision++
+        Images.clear()
+        Sources.native.filter { it.account?.id == id }.forEach { Feeds.invalidate(it.id) }
     }
 
     private fun bookJson(book: OnlineBook) = JSONObject().put("id", book.id).put("title", book.title)
@@ -209,12 +235,22 @@ internal class KomicsStore(context: Context) {
         prefs.edit().putString(key, records.toString()).apply()
     }
 
-    private fun readProgress(): List<ReadingProgress> = runCatching {
-        val records = JSONArray(prefs.getString("online-progress", "[]"))
-        List(records.length()) { index ->
-            val item = records.getJSONObject(index)
-            ReadingProgress(bookOf(item.getJSONObject("book")), item.getString("chapterId"),
-                item.optString("chapterTitle"), item.optInt("page"), item.optInt("pageCount"), item.optLong("readAt"))
+    private fun progressOf(item: JSONObject) = ReadingProgress(bookOf(item.getJSONObject("book")), item.getString("chapterId"),
+        item.optString("chapterTitle"), item.optInt("page"), item.optInt("pageCount"), item.optLong("readAt"))
+
+    private fun readProgress(): List<ReadingProgress> {
+        if (prefs.contains("online-progress")) {
+            val records = JSONArray(prefs.getString("online-progress", "[]"))
+            val editor = prefs.edit()
+            for (index in 0 until records.length()) {
+                val item = progressOf(records.getJSONObject(index))
+                if (!prefs.contains("progress:${item.book.key}"))
+                    editor.putString("progress:${item.book.key}", progressJson(item).toString())
+            }
+            editor.remove("online-progress").apply()
         }
-    }.getOrDefault(emptyList())
+        return prefs.all.entries.filter { it.key.startsWith("progress:") }
+            .mapNotNull { runCatching { progressOf(JSONObject(it.value as String)) }.getOrNull() }
+            .sortedByDescending(ReadingProgress::readAt)
+    }
 }
