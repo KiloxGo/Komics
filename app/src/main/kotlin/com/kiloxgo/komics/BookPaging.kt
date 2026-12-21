@@ -8,9 +8,12 @@ internal suspend fun nextBookPage(
     load: suspend (Int) -> List<OnlineBook>,
 ): BookPage {
     var page = after
+    var previous: List<String>? = null
     while (true) {
         val found = load(++page)
-        if (found.isEmpty()) return BookPage(page, books, true)
+        val keys = found.map(OnlineBook::key)
+        if (keys.isEmpty() || keys == previous) return BookPage(page, books, true)
+        previous = keys
         val merged = (books + visible(found)).distinctBy(OnlineBook::key)
         if (merged.size > books.size) return BookPage(page, merged, false)
     }

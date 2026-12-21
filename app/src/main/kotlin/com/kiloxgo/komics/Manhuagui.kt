@@ -12,7 +12,7 @@ internal object Manhuagui : OnlineSource, AccountFavorites {
     override val id = "manhuagui"
     override val name = "漫画柜"
     private const val origin = "https://www.manhuagui.com"
-    val imageHosts = listOf("eu", "eu1", "eu2", "us", "us1", "us2", "us3", "i")
+    val imageHosts = listOf("eu", "us", "eu1", "us1", "eu2", "us2", "us3", "i")
     @Volatile private var bestHost = imageHosts.first()
     @Volatile var preferredHost: String? = null
     private val websiteHosts = setOf("www.manhuagui.com", "manhuagui.com", "m.manhuagui.com", "tw.manhuagui.com")
@@ -202,7 +202,7 @@ internal object Manhuagui : OnlineSource, AccountFavorites {
             List(files.length()) { index ->
                 val suffix = Uri.encode(path, "/") + Uri.encode(files.getString(index), ".") + query
                 PageImage("$id:$bookId:$chapterId:$index:${files.getString(index)}") {
-                    val hosts = (listOf(preferredHost ?: bestHost) + imageHosts).distinct()
+                    val hosts = (listOf(preferredHost ?: bestHost) + imageHosts).distinct().take(4)
                     val urls = hosts.map { "https://$it.hamreus.com$suffix" }
                     ImageRequest(urls.first(), mapOf("Referer" to "$origin/"),
                         fallbackUrls = urls.drop(1), onLoaded = { bestHost = URI(it).host.substringBefore('.') })

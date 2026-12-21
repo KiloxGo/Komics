@@ -81,7 +81,7 @@ internal fun DetailSheet(
         }
         // 弹出动画期间两侧的卡片只画底色，动画结束后再组合完整内容。
         if (!settled && index != pager.currentPage) Box(layer.fillMaxSize().clip(sheetShape).background(Backdrop))
-        else DetailCard(books[index], store, glass, bottomInset, close, read, layer, settled)
+        else DetailCard(books[index], store, glass, bottomInset, close, read, layer, settled && index == pager.currentPage)
     }
 }
 
@@ -101,7 +101,8 @@ private fun DetailCard(
     var result by remember(book.key) {
         mutableStateOf<SourceResult<OnlineDetail>>(Feeds.cachedDetail(book)?.let { SourceResult.Ready(it) } ?: SourceResult.Loading)
     }
-    LaunchedEffect(book.key, attempt) {
+    LaunchedEffect(book.key, attempt, ready) {
+        if (!ready) return@LaunchedEffect
         val cached = result as? SourceResult.Ready
         if (cached == null) result = SourceResult.Loading
         result = try {

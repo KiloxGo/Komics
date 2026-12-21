@@ -180,7 +180,8 @@ internal open class EHentaiSite(
                     doc.selectFirst("img#img")?.absUrl("src")?.takeIf(String::isNotBlank)
                         ?: throw IOException("这一页的图片地址没有找到")
                 }
-                ImageRequest(src, mapOf("Referer" to link))
+                val imageHeaders = if (Uri.parse(src).host == Uri.parse(origin).host) headers() else emptyMap()
+                ImageRequest(src, imageHeaders + ("Referer" to link))
             }
         }
     }

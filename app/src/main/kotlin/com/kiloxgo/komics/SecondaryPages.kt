@@ -433,7 +433,7 @@ private fun BlockingGroup(id: String, store: KomicsStore) {
         SectionLabel("屏蔽设置")
         Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(cardShape).background(Surface).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextInput(input, { input = it.take(40) }, "添加关键词，例如作者名或标签", Glyph.Add, ::add, modifier = Modifier.fillMaxWidth())
+            TextInput(input, { input = it.take(40) }, "添加关键词，例如标题或作者名", Glyph.Add, ::add, modifier = Modifier.fillMaxWidth())
             if (words.isEmpty()) Label("还没有屏蔽关键词", 13, TextMuted)
             else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 words.forEach { word ->

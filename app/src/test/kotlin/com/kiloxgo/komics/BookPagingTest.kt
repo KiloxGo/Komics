@@ -19,4 +19,10 @@ class BookPagingTest {
         assertFalse(result.ended)
         assertTrue(nextBookPage(3, result.books, { it }) { emptyList() }.ended)
     }
+    @Test fun stopsWhenSourceRepeatsItsLastPage() = runBlocking {
+        val old = book("old")
+        val result = nextBookPage(1, listOf(old), { it }) { listOf(old) }
+        assertEquals(3, result.page)
+        assertTrue(result.ended)
+    }
 }
