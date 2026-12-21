@@ -302,7 +302,8 @@ internal object JmComic : OnlineSource, AccountFavorites {
                 .sortedBy { it.optString("sort").toIntOrNull() ?: 0 }
                 .mapIndexed { index, item ->
                     val title = item.optString("name").takeIf { it.isNotBlank() && it != "null" }
-                    OnlineChapter(item.get("id").toString(), "第 ${index + 1} 话${title?.let { " · $it" }.orEmpty()}", "")
+                    val number = item.optString("sort").takeIf { it.isNotBlank() && it != "null" } ?: (index + 1).toString()
+                    OnlineChapter(item.get("id").toString(), "第 $number 话${title?.let { " · $it" }.orEmpty()}", "")
                 }
                 .ifEmpty { listOf(OnlineChapter(bookId, "全本", "")) }
                 .asReversed()

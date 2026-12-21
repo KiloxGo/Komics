@@ -232,15 +232,13 @@ private fun DetailCard(
             } }
             if (ready && result is SourceResult.Ready) {
                 // 来源给出的顺序是新到旧，默认按旧到新展示。
-                val ordered = if (reverse) chapters else chapters.asReversed()
-                itemsIndexed(ordered, key = { _, chapter -> chapter.id }) { index, chapter ->
+                val ordered = ChapterOrder.display(chapters, reverse)
+                itemsIndexed(ordered, key = { _, chapter -> chapter.id }) { _, chapter ->
                             val reading = progress?.chapterId == chapter.id
                             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp).clip(cardShape).pressable {
                                 open(chapter, if (reading) progress.page else 0)
                             }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                Label("${if (reverse) chapters.size - index else index + 1}", 14, TextMuted,
-                                    modifier = Modifier.size(28.dp, 20.dp))
                                 Column(Modifier.weight(1f)) {
                                     Label(chapter.title, 15, if (reading) Accent else TextMain, lines = 1)
                                     if (chapter.group.isNotBlank()) Label(chapter.group, 12, TextMuted, lines = 1)

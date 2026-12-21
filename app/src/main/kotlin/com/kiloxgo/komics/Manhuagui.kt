@@ -172,8 +172,8 @@ internal object Manhuagui : OnlineSource, AccountFavorites {
                     OnlineChapter(match.groupValues[2], chapterName, group)
                 }
             }.distinctBy(OnlineChapter::id)
-            if (lists.isEmpty()) throw IOException("此作品的章节目录暂时不可用")
-            OnlineDetail(book, description, chapters, tags)
+            if (chapters.isEmpty()) throw IOException("此作品的章节目录暂时不可用")
+            OnlineDetail(book, description, ChapterOrder.fromManhuagui(chapters), tags)
         }
     }
 

@@ -180,7 +180,7 @@ internal fun DiscoverPage(
                 Label("继续阅读", 22, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = pageGutter))
                 LazyRow(contentPadding = PaddingValues(horizontal = pageGutter),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(store.progress, key = { it.book.key }) { entry ->
+                    items(store.progress.take(60), key = { it.book.key }) { entry ->
                         ContinueCard(entry, Modifier.animateItem(), { resume(entry) }) { store.removeProgress(entry.book) }
                     }
                 }

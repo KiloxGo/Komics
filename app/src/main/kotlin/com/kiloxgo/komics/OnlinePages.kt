@@ -200,10 +200,21 @@ internal fun ReaderScreen(
     val rtl = store.readerRtl
     val listState = remember(chapter.id) { LazyListState() }
     val scope = rememberCoroutineScope()
-    val index = chapters.indexOfFirst { it.id == chapter.id }
-    // 章节按新到旧排列，下一章是前一项，上一章是后一项。
-    val next = chapters.getOrNull(index - 1)?.takeIf { index > 0 }
-    val previous = chapters.getOrNull(index + 1)?.takeIf { index >= 0 }
+    var catalog by remember(book.key, chapters) { mutableStateOf(chapters) }
+    var catalogError by remember(book.key) { mutableStateOf<String?>(null) }
+    var catalogRetry by remember(book.key) { mutableIntStateOf(0) }
+    LaunchedEffect(book.key, catalogRetry) {
+        if (catalog.isNotEmpty()) return@LaunchedEffect
+        catalogError = null
+        try {
+            catalog = Feeds.detail(book).chapters
+        } catch (error: IOException) {
+            catalogError = error.message ?: "章节目录加载失败"
+        }
+    }
+    val directory = catalog.ifEmpty { listOf(chapter) }
+    val activeChapter = directory.find { it.id == chapter.id } ?: chapter
+    val (next, previous) = ChapterOrder.neighbours(directory, activeChapter)
     val density = LocalDensity.current
     val maxWidth = with(density) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
 
@@ -221,10 +232,11 @@ internal fun ReaderScreen(
     val total = list.size
     val turner = remember(chapter.id) { PageTurner() }
     // 当前页在两种模式间共用，切换模式时停在同一页。
-    var current by remember(chapter.id) { mutableIntStateOf(0) }
+    var current by remember(chapter.id) { mutableIntStateOf(startPage) }
     LaunchedEffect(chapter.id, total, paged) {
         if (total == 0) return@LaunchedEffect
-        val target = (if (current > 0) current else startPage).coerceIn(0, total - 1)
+        val target = current.coerceIn(0, total - 1)
+        current = target
         if (paged) {
             turner.jump(target)
             snapshotFlow { turner.index }.collect { current = it.coerceAtMost(total - 1) }
@@ -235,7 +247,7 @@ internal fun ReaderScreen(
     }
     LaunchedEffect(chapter.id, total) {
         if (total == 0) return@LaunchedEffect
-        snapshotFlow { current }.distinctUntilChanged().collect { page ->
+        snapshotFlow { current.coerceIn(0, total - 1) }.distinctUntilChanged().collect { page ->
             store.saveProgress(ReadingProgress(book, chapter.id, chapter.title, page, total, System.currentTimeMillis()))
         }
     }
@@ -289,7 +301,8 @@ internal fun ReaderScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Label("「${chapter.title}」读完了", 15, TextMuted)
                 if (next != null) PrimaryButton("下一章 · ${next.title}", Glyph.Next) { switchChapter(next) }
-                else Label("已经是最后一章", 13, TextMuted)
+                else if (catalogError != null) TextAction("章节目录加载失败 · 重试", { catalogRetry++ })
+                else Label(if (catalog.isEmpty()) "正在获取章节目录…" else "已经是本组最后一章", 13, TextMuted)
             }
         }
         when (val result = pages) {
@@ -398,7 +411,7 @@ internal fun ReaderScreen(
         AnimatedVisibility(chapterList, Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically(spring(dampingRatio = 0.88f, stiffness = 420f)) { it },
             exit = slideOutVertically(tween(220)) { it }) {
-            ChapterSheet(chapters, chapter, bottom) { target ->
+            ChapterSheet(directory, activeChapter, bottom, catalogError, { catalogRetry++ }) { target ->
                 chapterList = false
                 if (target.id != chapter.id) switchChapter(target)
             }
@@ -720,8 +733,9 @@ private fun Thumbnail(page: PageImage, number: Int) {
 }
 
 @Composable
-private fun ChapterSheet(chapters: List<OnlineChapter>, current: OnlineChapter, bottom: Dp, select: (OnlineChapter) -> Unit) {
-    val ordered = chapters.asReversed()
+private fun ChapterSheet(chapters: List<OnlineChapter>, current: OnlineChapter, bottom: Dp,
+                         error: String?, retry: () -> Unit, select: (OnlineChapter) -> Unit) {
+    val ordered = ChapterOrder.display(chapters)
     val state = rememberLazyListState((ordered.indexOfFirst { it.id == current.id } - 3).coerceAtLeast(0))
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.62f)
         .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Surface)
@@ -733,15 +747,17 @@ private fun ChapterSheet(chapters: List<OnlineChapter>, current: OnlineChapter, 
             Label("共 ${chapters.size} 话", 13, TextMuted)
         }
         LazyColumn(state = state, contentPadding = PaddingValues(bottom = 12.dp)) {
-            itemsIndexed(ordered, key = { _, item -> item.id }) { number, item ->
+            if (error != null) item { TextAction("章节目录加载失败 · 重试", retry) }
+            itemsIndexed(ordered, key = { _, item -> item.id }) { _, item ->
                 val active = item.id == current.id
                 Row(Modifier.fillMaxWidth().pressable { select(item) }
                     .background(if (active) Accent.copy(alpha = 0.14f) else Color.Transparent)
                     .padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Label("${number + 1}", 14, TextMuted, modifier = Modifier.width(30.dp))
-                    Label(item.title, 15, if (active) Accent else TextMain, if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        lines = 1, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Label(item.title, 15, if (active) Accent else TextMain, if (active) FontWeight.SemiBold else FontWeight.Normal, lines = 1)
+                        if (item.group.isNotBlank()) Label(item.group, 12, TextMuted, lines = 1)
+                    }
                     if (active) Label("正在阅读", 12, Accent)
                 }
             }
