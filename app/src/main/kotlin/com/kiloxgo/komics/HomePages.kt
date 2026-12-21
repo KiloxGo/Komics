@@ -165,10 +165,11 @@ internal fun DiscoverPage(
     openMore: (OnlineSource, SourceCategory) -> Unit,
     resume: (ReadingProgress) -> Unit,
     openSources: () -> Unit,
+    active: Boolean = true,
 ) {
     val sources = Sources.native.filter { it.id in store.enabledSources }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(sources.map { it.id }) { Feeds.home.refresh(sources) }
+    LaunchedEffect(sources.map { it.id }, active) { if (active) Feeds.home.refresh(sources) }
     val failed = sources.mapNotNull { source ->
         (Feeds.home.results[source.id] as? SourceResult.Problem)?.let { source to it.message }
     }
@@ -281,10 +282,11 @@ internal fun CategoriesPage(
     padding: PaddingValues,
     open: (OnlineSource, SourceCategory) -> Unit,
     openSources: () -> Unit,
+    active: Boolean = true,
 ) {
     val sources = Sources.native.filter { it.id in store.enabledSources }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(sources.map { it.id }) { Feeds.categories.refresh(sources) }
+    LaunchedEffect(sources.map { it.id }, active) { if (active) Feeds.categories.refresh(sources) }
     LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item(key = "title") { PageTitle("分类") }
@@ -496,6 +498,7 @@ internal fun PagedBooks(
     header: LazyGridScope.() -> Unit,
     openBook: (List<OnlineBook>, Int) -> Unit,
     emptyText: String = "这里还没有作品",
+    visible: (List<OnlineBook>) -> List<OnlineBook> = { it },
     load: suspend (Int) -> List<OnlineBook>,
 ) {
     var books by remember(key) { mutableStateOf<List<OnlineBook>>(emptyList()) }
@@ -505,15 +508,23 @@ internal fun PagedBooks(
     var ended by remember(key) { mutableStateOf(false) }
     var request by remember(key) { mutableIntStateOf(1) }
     LaunchedEffect(key, request) {
-        if (ended || loading || page >= request) return@LaunchedEffect
+        if (ended) return@LaunchedEffect
         loading = true
         error = null
         try {
-            val found = load(page + 1)
-            val merged = (books + found).distinctBy(OnlineBook::key)
-            ended = found.isEmpty() || merged.size == books.size
-            books = merged
-            page++
+            while (!ended) {
+                val found = load(page + 1)
+                page++
+                if (found.isEmpty()) {
+                    ended = true
+                    break
+                }
+                val merged = (books + visible(found)).distinctBy(OnlineBook::key)
+                if (merged.size > books.size) {
+                    books = merged
+                    break
+                }
+            }
         } catch (failure: IOException) {
             error = failure.message ?: "加载失败"
         } finally {
@@ -529,14 +540,14 @@ internal fun PagedBooks(
         fullWidth("footer") {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                 when {
-                    error != null -> MessageCard(error.orEmpty(), "重试") { request = page + 1 }
+                    error != null -> MessageCard(error.orEmpty(), "重试") { request++ }
                     ended && books.isEmpty() -> EmptyState(Glyph.Book, emptyText, "换个分类或关键词试试。")
                     ended -> Label("没有更多了", 13, TextMuted)
                     else -> Unit
                 }
             }
         }
-    }, onNearEnd = { if (!ended && !loading && error == null) request = page + 1 })
+    }, onNearEnd = { if (!ended && !loading && error == null) request++ })
 }
 
 @Composable
@@ -544,11 +555,10 @@ internal fun BrowsePage(source: OnlineSource, category: SourceCategory, padding:
                         openBook: (List<OnlineBook>, Int) -> Unit) {
     PagedBooks("${source.id}:${category.id}", padding, {
         fullWidth("title") { GridTitle(category.title, source.name) }
-    }, openBook) { page ->
-        val books = if (category.id == accountFavoritesCategory) {
+    }, openBook, visible = { Blocking.filter(source.id, it) }) { page ->
+        if (category.id == accountFavoritesCategory) {
             (source as? AccountFavorites)?.favorites(page) ?: emptyList()
         } else source.browse(category.id, page)
-        Blocking.filter(source.id, books)
     }
 }
 
@@ -573,9 +583,13 @@ internal fun SearchPage(store: KomicsStore, padding: PaddingValues, openBook: (L
     var imageError by remember { mutableStateOf<String?>(null) }
     var matches by remember { mutableStateOf<List<ImageMatch>?>(null) }
     var imageRun by remember { mutableIntStateOf(0) }
+    var prepareJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
+        prepareJob?.cancel()
+        imageBytes = null
+        imageRun++
+        prepareJob = scope.launch {
             imageError = null
             matches = null
             imageProgress = "正在读取图片…"
@@ -607,6 +621,8 @@ internal fun SearchPage(store: KomicsStore, padding: PaddingValues, openBook: (L
         }
     }
     fun closeImage() {
+        prepareJob?.cancel()
+        imageRun++
         imageBytes = null
         imagePreview = null
         matches = null
@@ -670,8 +686,9 @@ internal fun SearchPage(store: KomicsStore, padding: PaddingValues, openBook: (L
     } else if (source == null || submitted.isBlank()) {
         BookGrid(padding, header, emptyList(), openBook)
     } else {
-        PagedBooks("${source.id}:$submitted:$attempt", padding, header, openBook, "没有找到「$submitted」") { page ->
-            Blocking.filter(source.id, source.search(submitted, page))
+        PagedBooks("${source.id}:$submitted:$attempt", padding, header, openBook, "没有找到「$submitted」",
+            visible = { Blocking.filter(source.id, it) }) { page ->
+            source.search(submitted, page)
         }
     }
 }

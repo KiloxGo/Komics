@@ -188,9 +188,10 @@ private fun KomicsApp(store: KomicsStore) {
                                 when (current) {
                                     Tab.Discover -> DiscoverPage(store, padding, openBook,
                                         { source, category -> push(Screen.Browse(source.id, category)) },
-                                        ::resume) { push(Screen.Sources) }
+                                        ::resume, { push(Screen.Sources) }, active = tab == current)
                                     Tab.Categories -> CategoriesPage(store, padding,
-                                        { source, category -> push(Screen.Browse(source.id, category)) }) { push(Screen.Sources) }
+                                        { source, category -> push(Screen.Browse(source.id, category)) },
+                                        { push(Screen.Sources) }, active = tab == current)
                                     Tab.Library -> LibraryPage(store, padding, openBook) { source, category ->
                                         push(Screen.Browse(source.id, category))
                                     }
@@ -289,17 +290,6 @@ private fun Dock(tab: Tab, glass: Boolean, modifier: Modifier = Modifier, select
 private fun TabHost(selected: Tab, content: @Composable (Tab) -> Unit) {
     val opened = remember { mutableStateListOf(selected) }
     if (selected !in opened) opened.add(selected)
-    // 启动稍后预先组合其他标签页，第一次切换时不必现场搭建整页。
-    LaunchedEffect(Unit) {
-        // 一次只加一页，每页之间留出空档，避免一次组合多页造成明显掉帧。
-        kotlinx.coroutines.delay(3000)
-        Tab.entries.forEach {
-            if (it !in opened) {
-                opened.add(it)
-                kotlinx.coroutines.delay(900)
-            }
-        }
-    }
     Box(Modifier.fillMaxSize()) {
         opened.forEach { tab ->
             key(tab) {
