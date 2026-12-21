@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
         val store = KomicsStore(applicationContext)
         Sources.native.mapNotNull { it.account }.distinctBy { it.id }.forEach { it.restore(store.account(it.id)) }
         store.applyOptions()
+        Pica.onSessionExpired = { store.saveAccount(Pica.id, emptyMap()) }
         preferHighRefreshRate()
         setContent { KomicsApp(store) }
     }

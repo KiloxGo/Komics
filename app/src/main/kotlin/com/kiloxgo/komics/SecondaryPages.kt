@@ -212,7 +212,7 @@ internal fun SourceSettingsPage(id: String, store: KomicsStore, padding: Padding
     val account = source?.account
     var signingIn by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
-    val summary = remember(revision) { account?.summary() }
+    val summary = remember(revision, store.accountsRevision) { account?.summary() }
     var profile by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var profileError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(summary, revision) {
@@ -225,10 +225,7 @@ internal fun SourceSettingsPage(id: String, store: KomicsStore, padding: Padding
             profileError = error.message ?: "个人信息加载失败"
         }
     }
-    fun changed() {
-        Sources.native.filter { it.account?.id == account?.id }.forEach { Feeds.invalidate(it.id) }
-        revision++
-    }
+    fun changed() { revision++ }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -462,7 +459,6 @@ private fun AccountDialog(sourceName: String, account: SourceAccount, store: Kom
     var summary by remember(account.id) { mutableStateOf(account.summary()) }
     var message by remember(account.id) { mutableStateOf("") }
     var busy by remember(account.id) { mutableStateOf(false) }
-    fun changed() = Sources.native.filter { it.account?.id == account.id }.forEach { Feeds.invalidate(it.id) }
     Dialog(onDismissRequest = { if (!busy) close() }) {
         Column(Modifier.fillMaxWidth().clip(panelShape).background(Raised).padding(20.dp)
             .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -479,7 +475,6 @@ private fun AccountDialog(sourceName: String, account: SourceAccount, store: Kom
                 if (summary != null) TextAction("退出登录", {
                     account.signOut()
                     store.saveAccount(account.id, emptyMap())
-                    changed()
                     summary = null
                     message = "已退出"
                 }, color = TextMuted)
@@ -491,8 +486,7 @@ private fun AccountDialog(sourceName: String, account: SourceAccount, store: Kom
                     scope.launch {
                         try {
                             store.saveAccount(account.id, account.signIn(values.toMap()))
-                            changed()
-                            values.clear()
+                                    values.clear()
                             summary = account.summary()
                             message = "已保存"
                         } catch (error: IOException) {

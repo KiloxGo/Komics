@@ -53,6 +53,7 @@ internal object JmComic : OnlineSource, AccountFavorites {
     @Volatile var preferredHost: String? = null
     val imageHostChoices get() = imageHosts
     private val albums = LruCache<String, JSONObject>(16)
+    override fun invalidateCache() { albums.evictAll() }
 
     override fun coverHeaders() = mapOf("User-Agent" to userAgent)
 

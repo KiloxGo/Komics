@@ -27,6 +27,7 @@ internal object Pica : OnlineSource, SourceAccount, AccountFavorites {
 
     @Volatile private var token: String? = null
     @Volatile private var user: String? = null
+    var onSessionExpired: () -> Unit = {}
 
     /** 图片质量：original、high、medium、low。 */
     @Volatile var quality: String = "original"
@@ -100,11 +101,14 @@ internal object Pica : OnlineSource, SourceAccount, AccountFavorites {
         if (authorized && currentToken != null) builder.header("authorization", currentToken)
         builder.method(method, body?.toRequestBody(json))
         val (code, text) = Http.send(builder.build(), name)
-        val result = parsing(name) { JSONObject(text.ifBlank { "{}" }) }
         if (code == 401) {
-            if (authorized) signOut()
+            if (authorized && token == currentToken) {
+                signOut()
+                onSessionExpired()
+            }
             throw IOException(if (authorized) "哔咔登录已过期，请重新登录" else "哔咔用户名或密码不正确")
         }
+        val result = parsing(name) { JSONObject(text.ifBlank { "{}" }) }
         if (code !in 200..299) {
             val message = result.optString("message").takeIf { it.isNotBlank() && it != "null" }
             throw IOException("哔咔返回 HTTP $code${message?.let { "：$it" }.orEmpty()}")

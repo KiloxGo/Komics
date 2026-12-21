@@ -88,6 +88,8 @@ internal interface OnlineSource {
     /** 封面请求需要附带的请求头，例如 Referer。 */
     fun coverHeaders(): Map<String, String> = emptyMap()
 
+    fun invalidateCache() = Unit
+
     /** 账户设置。为空表示无需登录。 */
     val account: SourceAccount? get() = null
 }
@@ -191,7 +193,7 @@ internal object Http {
             }
 
             override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookieStore) {
-                cookieStore[url.host]?.filter { it.expiresAt > System.currentTimeMillis() }.orEmpty()
+                cookieStore[url.host]?.filter { it.expiresAt > System.currentTimeMillis() && it.matches(url) }.orEmpty()
             }
         })
         .build() }

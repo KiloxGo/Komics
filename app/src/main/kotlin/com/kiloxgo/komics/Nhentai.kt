@@ -39,6 +39,7 @@ internal object Nhentai : OnlineSource, AccountFavorites {
 
     private var servers: Pair<List<String>, List<String>>? = null
     private val details = LruCache<String, JSONObject>(24)
+    override fun invalidateCache() { details.evictAll() }
 
     private fun headers(): Map<String, String> = buildMap {
         put("User-Agent", "Komics/0.3 (Android; https://github.com/KiloxGo)")
