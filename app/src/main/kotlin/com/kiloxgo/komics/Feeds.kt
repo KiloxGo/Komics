@@ -49,7 +49,7 @@ internal object Feeds {
     fun invalidate(sourceId: String) {
         home.clear(sourceId)
         categories.clear(sourceId)
-        details.evictAll()
+        details.snapshot().keys.filter { it.startsWith("$sourceId:") }.forEach { details.remove(it) }
         Sources.get(sourceId)?.invalidateCache()
     }
 
@@ -62,6 +62,7 @@ internal object Feeds {
         if (!force) details.get(book.key)?.takeIf { System.currentTimeMillis() - it.updatedAt < 60_000 }
             ?.let { return it.value }
         val source = Sources.get(book.source) ?: throw IOException("这个来源已不可用")
+        if (force) source.invalidateCache()
         val detail = source.detail(book.id)
         // 详情页有时缺少列表里已有的封面或作者，用列表数据补齐。
         val merged = detail.copy(book = detail.book.copy(

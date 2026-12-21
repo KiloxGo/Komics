@@ -433,7 +433,7 @@ private fun BlockingGroup(id: String, store: KomicsStore) {
         SectionLabel("屏蔽设置")
         Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(cardShape).background(Surface).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextInput(input, { input = it.take(40) }, "添加关键词，例如作者名或标签", Glyph.Add, ::add, modifier = Modifier.fillMaxWidth())
+            TextInput(input, { input = it.take(40) }, "添加关键词，例如标题或作者名", Glyph.Add, ::add, modifier = Modifier.fillMaxWidth())
             if (words.isEmpty()) Label("还没有屏蔽关键词", 13, TextMuted)
             else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 words.forEach { word ->
@@ -486,7 +486,7 @@ private fun AccountDialog(sourceName: String, account: SourceAccount, store: Kom
                     scope.launch {
                         try {
                             store.saveAccount(account.id, account.signIn(values.toMap()))
-                                    values.clear()
+                            values.clear()
                             summary = account.summary()
                             message = "已保存"
                         } catch (error: IOException) {
@@ -540,7 +540,7 @@ internal fun AboutPage(padding: PaddingValues) {
         Column(Modifier.fillMaxWidth().padding(horizontal = pageGutter).clip(panelShape).background(Surface).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Label("Komics", 24, weight = FontWeight.Bold)
-            Label("0.4.0 · Android", 13, Accent)
+            Label("0.4.2 · Android", 13, Accent)
             Label("原生漫画阅读器。内置漫画柜、哔咔漫画、禁漫天堂、nhentai、E-Hentai 和 ExHentai。", 14, TextMuted)
             Label("柔光玻璃由 MiGlassKit 提供，MIT 许可证。", 14, TextMuted)
         }

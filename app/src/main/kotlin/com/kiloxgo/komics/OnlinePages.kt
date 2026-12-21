@@ -209,7 +209,10 @@ internal object Images {
                 (bounds.outWidth / sample).toLong() * (bounds.outHeight / sample) * 4 > 48_000_000L) sample *= 2
             val decoded = BitmapFactory.decodeByteArray(data, 0, data.size,
                 BitmapFactory.Options().apply { inSampleSize = sample })
-                ?: throw IOException("图片无法解码")
+                ?: run {
+                    raw.remove(rawKey)
+                    throw IOException("图片无法解码")
+                }
             val result = if (transform == null) decoded else {
                 val restored = transform(decoded)
                 if (restored !== decoded) decoded.recycle()
