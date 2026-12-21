@@ -100,7 +100,7 @@ internal class KomicsStore(context: Context) {
     fun progressOf(book: OnlineBook): ReadingProgress? = progress.find { it.book.key == book.key }
 
     fun saveProgress(entry: ReadingProgress) {
-        progress = (listOf(entry) + progress.filter { it.book.key != entry.book.key }).take(60)
+        progress = (listOf(entry) + progress.filter { it.book.key != entry.book.key })
         persistProgress()
     }
 

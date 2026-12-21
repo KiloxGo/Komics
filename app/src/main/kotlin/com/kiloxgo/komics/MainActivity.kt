@@ -153,7 +153,7 @@ private fun KomicsApp(store: KomicsStore) {
     fun resume(entry: ReadingProgress) {
         val cached = Feeds.cachedDetail(entry.book)
         val chapter = cached?.chapters?.find { it.id == entry.chapterId } ?: OnlineChapter(entry.chapterId, entry.chapterTitle, "")
-        push(Screen.Reader(entry.book, cached?.chapters ?: listOf(chapter), chapter, entry.page))
+        push(Screen.Reader(entry.book, cached?.chapters.orEmpty(), chapter, entry.page))
     }
 
     BackHandler(detail != null || stack.size > 1 || tab != Tab.Discover) {
