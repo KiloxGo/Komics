@@ -257,6 +257,14 @@ internal fun SourceSettingsPage(id: String, store: KomicsStore, padding: Padding
             }
         }
         when (id) {
+            "manhuagui" -> item {
+                ChoiceGroup("图片线路", "自动记住成功线路；失败时尝试其他线路。",
+                    listOf("auto" to "自动") + Manhuagui.imageHosts.map { it to "$it.hamreus.com" },
+                    store.option("manhuagui", "host") ?: "auto", revision) {
+                    store.setOption("manhuagui", "host", it.takeUnless { host -> host == "auto" })
+                    revision++
+                }
+            }
             "pica" -> item {
                 ChoiceGroup("图片画质", "画质越高越清晰，加载也越慢。",
                     listOf("original" to "原图", "high" to "高", "medium" to "中", "low" to "低"),

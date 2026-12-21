@@ -169,6 +169,7 @@ internal class KomicsStore(context: Context) {
 
     /** 把保存的设置交给各来源。启动时和每次修改后调用。 */
     fun applyOptions() {
+        Manhuagui.preferredHost = option("manhuagui", "host")
         Pica.quality = option("pica", "quality") ?: "original"
         JmComic.preferredHost = option("jmcomic", "host")
         Blocking.rules = blocked

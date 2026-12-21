@@ -95,7 +95,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,14 +122,31 @@ internal object Images {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
-    fun cached(key: String): Bitmap? = cache.get(key)
+    private val thumbnails = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+    private val raw = object : LruCache<String, ByteArray>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray) = value.size
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val downloads = SharedLoads<ByteArray>(scope)
+    private val decodes = SharedLoads<Bitmap>(scope)
+    private val thumbnailSlot = Semaphore(1)
+
+    private fun bitmaps(key: String) = if (key.endsWith("#thumb")) thumbnails else cache
+    fun cached(key: String): Bitmap? = bitmaps(key).get(key)
 
     /** 图片的宽高比。位图被挤出缓存后仍然保留，翻页时靠它确定图片的位置。 */
     private val ratios = java.util.concurrent.ConcurrentHashMap<String, Float>()
 
     fun ratio(key: String): Float? = ratios[key]
 
-    fun clear() = cache.evictAll()
+    fun clear() {
+        cache.evictAll()
+        thumbnails.evictAll()
+        raw.evictAll()
+        ratios.clear()
+    }
 
     /** 位图存放在原生内存里，不占 Java 堆。默认 512 MB，内存小的手机最多用总内存的八分之一。 */
     fun configure(context: android.content.Context) {
@@ -134,15 +156,52 @@ internal object Images {
     }
 
     /** 应用在后台时只留一小部分，避免因占用内存过多被系统结束。 */
-    fun trim() = cache.trimToSize(64 * 1024 * 1024)
+    fun trim() {
+        cache.trimToSize(64 * 1024 * 1024)
+        thumbnails.evictAll()
+        raw.evictAll()
+    }
 
-    suspend fun load(key: String, request: ImageRequest, maxWidth: Int): Bitmap {
-        cache.get(key)?.let { return it }
-        val data = Http.bytes(request.url, request.headers)
-        return withContext(Dispatchers.Default) {
+    private suspend fun download(key: String, request: ImageRequest): ByteArray = downloads.load(key) {
+        raw.get(key)?.let { return@load it }
+        val urls = listOf(request.url) + request.fallbackUrls
+        var error: IOException? = null
+        for (url in urls) {
+            try {
+                val data = Http.bytes(url, request.headers, client = if (urls.size > 1) Http.cdn else Http.client)
+                raw.put(key, data)
+                request.onLoaded(url)
+                return@load data
+            } catch (failure: IOException) {
+                if (failure is HttpStatusException && failure.code in listOf(401, 403, 429)) throw failure
+                error = failure
+            }
+        }
+        throw error ?: IOException("图片加载失败")
+    }
+
+    suspend fun loadThumbnail(page: PageImage): Bitmap = thumbnailSlot.withPermit {
+        val key = "${page.key}#thumb"
+        cached(key)?.let { return@withPermit it }
+        cached(page.key)?.let { full ->
+            return@withPermit withContext(Dispatchers.Default) {
+                Bitmap.createScaledBitmap(full, 120, (full.height * 120L / full.width).toInt().coerceAtLeast(1), true)
+                    .also { thumbnails.put(key, it) }
+            }
+        }
+        load(key, page.resolve(), 120, page.key)
+    }
+
+    suspend fun load(key: String, request: ImageRequest, maxWidth: Int, rawKey: String = key): Bitmap =
+        decodes.load(key) {
+            cached(key)?.let { return@load it }
+            val data = download(rawKey, request)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("图片无法解码")
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                raw.remove(rawKey)
+                throw IOException("图片无法解码")
+            }
             val transform = request.transform
             var sample = 1
             // 需要还原切片的图片先按原尺寸还原，避免降采样后切片边界错位。
@@ -162,12 +221,11 @@ internal object Images {
                 }
             }
             ratios[key] = result.width.toFloat() / result.height
-            cache.put(key, result)
+            bitmaps(key).put(key, result)
             // 提前把位图交给渲染线程上传，首次绘制时不必在主线程等待。
             result.prepareToDraw()
             result
         }
-    }
 }
 
 
@@ -251,11 +309,17 @@ internal fun ReaderScreen(
             store.saveProgress(ReadingProgress(book, chapter.id, chapter.title, page, total, System.currentTimeMillis()))
         }
     }
-    // 预读后面三页，翻到时直接显示。
+    // Current page has its own request; at most two pages and one thumbnail preload concurrently.
     LaunchedEffect(chapter.id, total, current) {
-        for (offset in 1..3) {
-            val page = list.getOrNull(current + offset) ?: break
-            if (Images.cached(page.key) == null) runCatching { Images.load(page.key, page.resolve(), maxWidth) }
+        coroutineScope {
+            for (offset in 1..2) {
+                val page = list.getOrNull(current + offset) ?: break
+                launch {
+                    if (Images.cached(page.key) == null) try {
+                        Images.load(page.key, page.resolve(), maxWidth)
+                    } catch (_: IOException) { page.invalidate() }
+                }
+            }
         }
     }
     LaunchedEffect(hint) {
@@ -325,7 +389,8 @@ internal fun ReaderScreen(
                 }) { number ->
                     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
                         if (number < total) ReaderImage(result.data[number], maxWidth, number + 1,
-                            Modifier.fillMaxWidth(widths[widthIndex]), fit = true) { ReaderHero.ready = true }
+                            Modifier.fillMaxWidth(widths[widthIndex]), fit = true,
+                            reload = { if (book.source == Manhuagui.id) retry++ }) { ReaderHero.ready = true }
                         else end()
                     }
                 }
@@ -333,7 +398,8 @@ internal fun ReaderScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 contentPadding = PaddingValues(top = top, bottom = bottom + 40.dp)) {
                 itemsIndexed(result.data, key = { _, page -> page.key }) { number, page ->
-                    ReaderImage(page, maxWidth, number + 1, Modifier.fillMaxWidth(widths[widthIndex])) {
+                    ReaderImage(page, maxWidth, number + 1, Modifier.fillMaxWidth(widths[widthIndex]),
+                        reload = { if (book.source == Manhuagui.id) retry++ }) {
                         ReaderHero.ready = true
                     }
                 }
@@ -718,12 +784,9 @@ private fun Thumbnail(page: PageImage, number: Int) {
     var bitmap by remember(key) { mutableStateOf(Images.cached(key)) }
     LaunchedEffect(key) {
         if (bitmap != null) return@LaunchedEffect
-        // 大图已经在内存里时直接缩小，否则单独按小尺寸加载。
-        bitmap = Images.cached(page.key)?.let { full ->
-            withContext(Dispatchers.Default) {
-                Bitmap.createScaledBitmap(full, 120, (full.height * 120L / full.width.coerceAtLeast(1)).toInt().coerceAtLeast(1), true)
-            }
-        } ?: runCatching { Images.load(key, page.resolve(), 120) }.getOrNull()
+        try {
+            bitmap = Images.loadThumbnail(page)
+        } catch (_: IOException) { page.invalidate() }
     }
     Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
         val image = bitmap
@@ -766,7 +829,8 @@ private fun ChapterSheet(chapters: List<OnlineChapter>, current: OnlineChapter, 
 }
 
 @Composable
-private fun ReaderImage(page: PageImage, maxWidth: Int, number: Int, modifier: Modifier, fit: Boolean = false, onShown: () -> Unit) {
+private fun ReaderImage(page: PageImage, maxWidth: Int, number: Int, modifier: Modifier, fit: Boolean = false,
+                        reload: () -> Unit, onShown: () -> Unit) {
     var bitmap by remember(page.key) { mutableStateOf(Images.cached(page.key)) }
     var failed by remember(page.key) { mutableStateOf<String?>(null) }
     var attempt by remember(page.key) { mutableIntStateOf(0) }
@@ -780,6 +844,7 @@ private fun ReaderImage(page: PageImage, maxWidth: Int, number: Int, modifier: M
             bitmap = Images.load(page.key, page.resolve(), maxWidth)
             onShown()
         } catch (error: IOException) {
+            page.invalidate()
             failed = error.message ?: "加载失败"
         }
     }
@@ -797,7 +862,7 @@ private fun ReaderImage(page: PageImage, maxWidth: Int, number: Int, modifier: M
             if (message == null) Label("$number", 30, TextMuted.copy(alpha = 0.5f), FontWeight.Bold)
             else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Label("第 $number 页：$message", 13, TextMuted)
-                TextAction("重试", { attempt++ })
+                TextAction("重试", { reload(); attempt++ })
             }
         }
     }
