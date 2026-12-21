@@ -12,7 +12,9 @@ internal object Manhuagui : OnlineSource, AccountFavorites {
     override val id = "manhuagui"
     override val name = "漫画柜"
     private const val origin = "https://www.manhuagui.com"
-    private const val imageHost = "https://i.hamreus.com"
+    val imageHosts = listOf("eu", "eu1", "eu2", "us", "us1", "us2", "us3", "i")
+    @Volatile private var bestHost = imageHosts.first()
+    @Volatile var preferredHost: String? = null
     private val websiteHosts = setOf("www.manhuagui.com", "manhuagui.com", "m.manhuagui.com", "tw.manhuagui.com")
     private val contentHosts = websiteHosts + "cf.mhgui.com"
     private val bookPath = Regex("/comic/([0-9]{1,12})/?")
@@ -191,11 +193,20 @@ internal object Manhuagui : OnlineSource, AccountFavorites {
                 ?: throw IOException("章节图片数据解析失败"))
             val path = json.getString("path")
             val sl = json.optJSONObject("sl")
-            val query = if (sl != null) "?e=${sl.opt("e")}&m=${sl.opt("m")}" else ""
+            val query = sl?.let { data ->
+                data.keys().asSequence().joinToString("&", prefix = "?") { key ->
+                    "${Uri.encode(key)}=${Uri.encode(data.getString(key))}"
+                }
+            }.orEmpty()
             val files = json.getJSONArray("files")
             List(files.length()) { index ->
-                val url = imageHost + Uri.encode(path, "/") + Uri.encode(files.getString(index), ".") + query
-                PageImage(url) { ImageRequest(url, mapOf("Referer" to "$origin/")) }
+                val suffix = Uri.encode(path, "/") + Uri.encode(files.getString(index), ".") + query
+                PageImage("$id:$bookId:$chapterId:$index:${files.getString(index)}") {
+                    val hosts = (listOf(preferredHost ?: bestHost) + imageHosts).distinct()
+                    val urls = hosts.map { "https://$it.hamreus.com$suffix" }
+                    ImageRequest(urls.first(), mapOf("Referer" to "$origin/"),
+                        fallbackUrls = urls.drop(1), onLoaded = { bestHost = URI(it).host.substringBefore('.') })
+                }
             }
         }
     }

@@ -146,9 +146,11 @@ internal object JmComic : OnlineSource, AccountFavorites {
             .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build()
         val started = System.nanoTime()
         runCatching {
-            client.newCall(okhttp3.Request.Builder().url("https://$host/media/albums/1_3x4.jpg")
-                .header("User-Agent", userAgent).head().build()).execute().close()
-            (System.nanoTime() - started) / 1_000_000
+            val request = okhttp3.Request.Builder().url("https://$host/media/albums/1_3x4.jpg")
+                .header("User-Agent", userAgent).head().build()
+            Http.execute(client, request) { response ->
+                if (response.isSuccessful) (System.nanoTime() - started) / 1_000_000 else null
+            }
         }.getOrNull()
     }
 

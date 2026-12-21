@@ -1,9 +1,11 @@
 package com.kiloxgo.komics
 
 import android.graphics.Bitmap
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okio.Buffer
 import okhttp3.Cache
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -52,6 +54,8 @@ internal data class ImageRequest(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val transform: ((Bitmap) -> Bitmap)? = null,
+    val fallbackUrls: List<String> = emptyList(),
+    val onLoaded: (String) -> Unit = {},
 )
 
 /** 阅读页里的一页。部分来源（E-Hentai）要先打开单页才能拿到图片地址，所以延迟解析，解析结果会记住。 */
@@ -60,6 +64,7 @@ internal class PageImage(val key: String, private val resolver: suspend () -> Im
     private val lock = kotlinx.coroutines.sync.Mutex()
 
     suspend fun resolve(): ImageRequest = resolved ?: lock.withLock { resolved ?: resolver().also { resolved = it } }
+    suspend fun invalidate() = lock.withLock { resolved = null }
 }
 
 internal interface OnlineSource {
@@ -150,6 +155,8 @@ internal object Sources {
     fun get(id: String): OnlineSource? = native.find { it.id == id }
 }
 
+internal class HttpStatusException(val code: Int) : IOException("图片返回 HTTP $code")
+
 internal object Http {
     const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -166,6 +173,17 @@ internal object Http {
         .dns(PicaNetwork)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
+        .eventListenerFactory {
+            object : okhttp3.EventListener() {
+                private val start = System.nanoTime()
+                override fun responseHeadersEnd(call: Call, response: Response) {
+                    android.util.Log.d("KomicsHttp", "${call.request().url.host} ${response.protocol} ${response.code} headers=${(System.nanoTime() - start) / 1_000_000}ms")
+                }
+                override fun callEnd(call: Call) {
+                    android.util.Log.d("KomicsHttp", "${call.request().url.host} total=${(System.nanoTime() - start) / 1_000_000}ms")
+                }
+            }
+        }
         .cookieJar(object : CookieJar {
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = synchronized(cookieStore) {
                 val list = cookieStore.getOrPut(url.host) { mutableListOf() }
@@ -180,6 +198,24 @@ internal object Http {
 
     /** 不带共享 Cookie 的客户端。需要自己管理登录会话的来源用它，避免共享 Cookie 覆盖手动设置的 Cookie。 */
     val plain: OkHttpClient by lazy { client.newBuilder().cookieJar(CookieJar.NO_COOKIES).build() }
+    val cdn: OkHttpClient by lazy {
+        client.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+    }
+
+    /** Cancellation closes the underlying request, including while reading its body. */
+    suspend fun <T> execute(client: OkHttpClient, request: Request, read: (Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching { response.use(read) })
+                }
+            })
+        }
 
     /** 提交表单，返回状态码、正文和响应设置的 Cookie（名称到值）。 */
     suspend fun post(
@@ -188,12 +224,12 @@ internal object Http {
         form: Map<String, String>,
         headers: Map<String, String> = emptyMap(),
         client: OkHttpClient = plain,
-    ): Triple<Int, String, Map<String, String>> = withContext(Dispatchers.IO) {
+    ): Triple<Int, String, Map<String, String>> {
         val body = okhttp3.FormBody.Builder().apply { form.forEach { (key, value) -> add(key, value) } }.build()
         val builder = Request.Builder().url(url).header("User-Agent", BROWSER_UA).post(body)
         headers.forEach { (name, value) -> builder.header(name, value) }
-        try {
-            client.newCall(builder.build()).execute().use { response ->
+        return try {
+            execute(client, builder.build()) { response ->
                 val cookies = response.headers("Set-Cookie").mapNotNull { line ->
                     line.substringBefore(';').split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() }
                 }.toMap()
@@ -212,31 +248,27 @@ internal object Http {
 
     suspend fun text(url: String, label: String, headers: Map<String, String> = emptyMap(),
                      client: OkHttpClient = this.client): String =
-        withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request(url, headers)).execute().use { response ->
+        try {
+                execute(client, request(url, headers)) { response ->
                     if (response.code == 429) throw IOException("$label 请求过于频繁，请稍后再试")
                     if (!response.isSuccessful) throw IOException("$label 返回 HTTP ${response.code}，请稍后重试")
                     response.body?.string() ?: throw IOException("$label 返回了空内容")
                 }
             } catch (error: IOException) {
                 if (error.message?.startsWith(label) == true) throw error
-                android.util.Log.w("KomicsHttp", "$label $url 失败：$error")
+                android.util.Log.w("KomicsHttp", "$label 请求失败：${error.javaClass.simpleName}")
                 throw IOException("暂时连不上$label，请检查网络后重试", error)
             }
-        }
 
     /** 发送任意请求，返回状态码和正文，由调用方判断状态码。 */
     suspend fun send(request: Request, label: String, client: OkHttpClient = this.client): Pair<Int, String> =
-        withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request).execute().use { response: Response ->
+        try {
+                execute(client, request) { response: Response ->
                     response.code to (response.body?.string() ?: "")
                 }
             } catch (error: IOException) {
                 throw IOException("暂时连不上$label，请检查网络后重试", error)
             }
-        }
 
     fun builder(url: String): Request.Builder = Request.Builder().url(url).header("User-Agent", BROWSER_UA)
 
@@ -245,15 +277,15 @@ internal object Http {
         headers: Map<String, String>,
         limit: Int = 25_000_000,
         client: OkHttpClient = this.client,
-    ): ByteArray =
-        withContext(Dispatchers.IO) {
-            client.newCall(request(url, headers)).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("图片返回 HTTP ${response.code}")
-                val body = response.body ?: throw IOException("图片为空")
-                if (body.contentLength() > limit) throw IOException("图片过大")
-                body.bytes().also { if (it.size > limit) throw IOException("图片过大") }
-            }
-        }
+    ): ByteArray = execute(client, request(url, headers)) { response ->
+        if (!response.isSuccessful) throw HttpStatusException(response.code)
+        val body = response.body ?: throw IOException("图片为空")
+        if (body.contentLength() > limit) throw IOException("图片过大")
+        val buffer = Buffer()
+        while (buffer.size <= limit && body.source().read(buffer, minOf(8192L, limit + 1L - buffer.size)) != -1L) Unit
+        if (buffer.size > limit) throw IOException("图片过大")
+        buffer.readByteArray()
+    }
 }
 
 /** 把解析阶段的运行时异常统一成 IOException，界面层只需要处理一种错误。 */
@@ -263,6 +295,8 @@ internal inline fun <T> parsing(label: String, block: () -> T): T = try {
     throw error
 } catch (error: JSONException) {
     throw IOException("${label}返回的数据格式变了，暂时无法读取", error)
+} catch (cancelled: kotlinx.coroutines.CancellationException) {
+    throw cancelled
 } catch (error: RuntimeException) {
     throw IOException("${label}的页面暂时无法识别", error)
 }
