@@ -1,6 +1,7 @@
 package com.kiloxgo.komics
 
 import android.net.Uri
+import okhttp3.HttpUrl
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -194,22 +195,32 @@ internal object Manhuagui : OnlineSource, AccountFavorites {
             val path = json.getString("path")
             val sl = json.optJSONObject("sl")
             val query = sl?.let { data ->
-                data.keys().asSequence().joinToString("&", prefix = "?") { key ->
+                data.keys().asSequence().joinToString("&") { key ->
                     "${Uri.encode(key)}=${Uri.encode(data.getString(key))}"
                 }
-            }.orEmpty()
+            }
             val files = json.getJSONArray("files")
             List(files.length()) { index ->
-                val suffix = Uri.encode(path, "/") + Uri.encode(files.getString(index), ".") + query
-                PageImage("$id:$bookId:$chapterId:$index:${files.getString(index)}") {
+                val fileName = files.getString(index)
+                PageImage("$id:$bookId:$chapterId:$index:$fileName") {
                     val hosts = (listOf(preferredHost ?: bestHost) + imageHosts).distinct().take(4)
-                    val urls = hosts.map { "https://$it.hamreus.com$suffix" }
+                    val urls = hosts.map { imageUrl(it, path, fileName, query).toString() }
                     ImageRequest(urls.first(), mapOf("Referer" to "$origin/"),
                         fallbackUrls = urls.drop(1), onLoaded = { bestHost = URI(it).host.substringBefore('.') })
                 }
             }
         }
     }
+
+    // 图片清单的目录和文件名可能同时包含原始字符与已有的百分号编码。
+    internal fun imageUrl(host: String, path: String, fileName: String, query: String?): HttpUrl =
+        HttpUrl.Builder()
+            .scheme("https")
+            .host("$host.hamreus.com")
+            .encodedPath(path)
+            .addEncodedPathSegment(fileName)
+            .encodedQuery(query)
+            .build()
 
     fun readerUrl(bookId: String, chapterId: String) = "$origin/comic/$bookId/$chapterId.html"
 
