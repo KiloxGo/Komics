@@ -98,7 +98,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -311,13 +310,16 @@ internal fun ReaderScreen(
             store.saveProgress(ReadingProgress(book, chapter.id, chapter.title, page, total, System.currentTimeMillis()))
         }
     }
-    // Current page has its own request; at most two pages and one thumbnail preload concurrently.
-    LaunchedEffect(chapter.id, total, current) {
-        coroutineScope {
-            for (offset in 1..2) {
-                val page = list.getOrNull(current + offset) ?: break
-                launch {
-                    if (Images.cached(page.key) == null) try {
+    // Key each load by page so it survives a turn while the page stays in the window.
+    // Keep the current page in the window to hand its in-flight load to the reader.
+    val preloadSlots = remember(chapter.id) { Semaphore(2) }
+    for (index in current..current + 8) {
+        val page = list.getOrNull(index) ?: break
+        key(page.key) {
+            LaunchedEffect(chapter.id, page, maxWidth) {
+                preloadSlots.withPermit {
+                    if (Images.cached(page.key) != null) return@withPermit
+                    try {
                         Images.load(page.key, page.resolve(), maxWidth)
                     } catch (_: IOException) { page.invalidate() }
                 }
